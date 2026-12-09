@@ -60,6 +60,16 @@ def test_default_and_ambiguous_language():
     assert describe("Audio 5.1 [DTS XLL]/01.mka", None, [], "ja") == Track("ja", "", [])
 
 
+def test_one_word_filename_names_the_track():
+    """Movie releases may name tracks by language or dubber alone."""
+    assert describe("english.dts", None, []) == Track("en", "", [])
+    assert describe("nemahov.dts", None, []) == Track("und", "nemahov", [])
+    assert describe("Немахов.dts", None, [], "ru") == Track("ru", "Немахов", [])
+    assert describe("AniDub/Akira.mka", None, []) == Track("und", "AniDub", [])
+    assert describe("Audio/audio.mka", None, [], "ja") == Track("ja", "", [])
+    assert describe("Show 01.mka", None, []) == Track("und", "", [])
+
+
 def test_title_ignores_episode_title_words():
     """Without an exact stem match the filename only contributes explicit tags."""
     track = describe("Subs/Show - 01 It Begins [RUS].ass", None, [], "und")

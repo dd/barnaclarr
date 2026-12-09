@@ -98,6 +98,15 @@ def test_movie_release_links_every_track_to_its_only_video(tmp_path, caplog):
     assert engine.state.links("movie:7")
 
 
+def test_tracks_named_by_language_or_dubber_alone(tmp_path):
+    """Tracks named english.dts and nemahov.dts get a language and a name."""
+    files = ["krov_za_krov.mkv", "english.dts", "nemahov.dts"]
+    engine, api, release, video = setup(tmp_path, "krov_za_krov.chopper887", files)
+    report = engine.process(event(release / files[0]))
+    assert sidecars(video) == {".en.dts", ".nemahov.und.dts"}
+    assert report["notices"] == []
+
+
 def test_collection_matches_by_name_and_skips_the_rest(tmp_path):
     """Several movies in one release: only exact names match, the rest is reported."""
     files = [

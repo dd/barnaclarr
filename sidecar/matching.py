@@ -237,7 +237,8 @@ def describe(
     Folders give groups and labels ("RUS Subs/SovetRomantica/Надписи"), deeper
     folders win the language. `extra` is the filename part after the source video
     stem ("AniStar", "Reanimedia_full"); without an exact stem match only bracketed
-    or trailing dotted language/flag tags of the filename are trusted.
+    or trailing dotted language/flag tags of the filename are trusted, unless the
+    whole name is one word ("english.dts" -> en, "nemahov.dts" -> nemahov).
 
     The title uses one group name, never a merge of several: the filename part
     labels this very file ("…RikuSempai.rus.ass" in folder "RS"), otherwise the
@@ -251,6 +252,15 @@ def describe(
     file_groups: list[str] = []
     if extra is not None:
         file_groups = _describe(extra, info)
+    elif re.fullmatch(r"[^\W\d_]+", path.stem):
+        # A one-word name labels the track when folders say nothing: "english.dts",
+        # "nemahov.dts" next to the movie. "AniDub/Akira.mka" keeps the folder name.
+        named: dict = {}
+        word = _describe(path.stem, named)
+        for key, value in named.items():
+            info.setdefault(key, value)
+        if not folder_groups:
+            file_groups = word
     else:
         tags = re.findall(r"\[([^]]*)\]|\(([^)]*)\)", path.stem)
         tags = [a or b for a, b in tags]
