@@ -6,7 +6,7 @@ import pytest
 
 from sidecar.config import Config
 from sidecar.server import describe_error, handler_class
-from sidecar.state import State
+from sidecar.state import MAX_ATTEMPTS, State
 
 
 class FakeSocket:
@@ -90,7 +90,7 @@ def test_failed_job_retry_and_recovery(tmp_path):
     job = state.next_job()
     state.recover()
     assert state.next_job()["id"] == job["id"]
-    job["attempts"] = 5
+    job["attempts"] = MAX_ATTEMPTS - 1
     state.finish(job, "PermissionError")
     assert state.next_job() is None
     row = state.db.execute("SELECT status,error FROM jobs").fetchone()
@@ -106,7 +106,7 @@ def test_requeue_by_id_failed_and_dry_run(tmp_path):
     outcomes = [("failed", False), ("done", True), ("done", False), ("done", True)]
     for error, dry_run in outcomes:
         job = state.next_job()
-        job["attempts"] = 5
+        job["attempts"] = MAX_ATTEMPTS - 1
         state.finish(job, "OSError" if error == "failed" else None, dry_run=dry_run)
     assert state.requeue(failed=True) == [1]
     assert state.requeue(dry_run=True) == [2, 4]
@@ -148,7 +148,7 @@ def test_jobs_list_names_app_and_event(tmp_path):
         },
     ]
     job = state.next_job()
-    job["attempts"] = 5
+    job["attempts"] = MAX_ATTEMPTS - 1
     state.finish(job, "OSError")
     assert [j["id"] for j in list_jobs(state, statuses=["queued"])] == [2]
     assert [j["id"] for j in list_jobs(state, statuses=["queued", "failed"])] == [2, 1]
@@ -362,3 +362,19 @@ def test_sigterm_stops_the_server_cleanly(tmp_path):
         assert process.wait(timeout=10) == 0
     finally:
         process.kill()
+
+
+def test_retries_outlast_a_long_restart(tmp_path, monkeypatch):
+    """Attempts are spread over about four hours before the job is given up."""
+    clock = [1000.0]
+    monkeypatch.setattr("sidecar.state.time.time", lambda: clock[0])
+    state = State(tmp_path / "db")
+    state.enqueue({"eventType": "Rename"})
+    attempts = 0
+    while job := state.next_job():
+        attempts += 1
+        state.finish(job, "URLError")
+        clock[0] = state.db.execute("SELECT next_attempt FROM jobs").fetchone()[0]
+    assert attempts == MAX_ATTEMPTS
+    assert 4 * 3600 < clock[0] - 1000 < 6 * 3600
+    state.close()

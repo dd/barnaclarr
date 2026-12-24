@@ -6,6 +6,12 @@ from pathlib import Path
 import time
 
 
+# Pauses of 20 s, 40 s, 80 s... up to an hour: about four hours until a job is failed,
+# enough for an update or restart of Sonarr, Radarr or the NAS.
+MAX_ATTEMPTS = 12
+MAX_PAUSE = 3600
+
+
 class State:
     def __init__(self, path: Path):
         self.db = sqlite3.connect(path, timeout=30)
@@ -91,13 +97,13 @@ class State:
 
     def finish(self, job: dict, error: str | None = None, dry_run: bool = False):
         attempts = job["attempts"] + 1
-        status = "done" if error is None else ("failed" if attempts >= 6 else "queued")
+        status = "done" if error is None else ("failed" if attempts >= MAX_ATTEMPTS else "queued")
         self.db.execute(
             "UPDATE jobs SET status=?,error=?,next_attempt=?,dry_run=? WHERE id=?",
             (
                 status,
                 error,
-                time.time() + min(900, 10 * 2**attempts),
+                time.time() + min(MAX_PAUSE, 10 * 2**attempts),
                 int(dry_run and error is None),
                 job["id"],
             ),
