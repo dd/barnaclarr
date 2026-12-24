@@ -565,3 +565,15 @@ def test_shifted_names_settle_on_retry(tmp_path):
     assert (folder / "E03.ru.ass").read_bytes() == b"second"
     assert (folder / "E02.ru.ass").read_bytes() != b"second"
     assert not (folder / "E01.ru.ass").exists()
+
+
+def test_unreadable_font_is_tried_again(tmp_path):
+    """A permission problem is not remembered as a broken font."""
+    engine, event, subtitle, api = setup(tmp_path)
+    make_font(subtitle.parent / "a.ttf")
+    with patch("sidecar.engine.identities", side_effect=PermissionError("denied")):
+        report = engine.process(event)
+    assert any("Unreadable font" in n for n in report["notices"])
+    assert not (api.library / "fonts").exists()
+    assert not engine.process(event)["notices"]
+    assert len(list((api.library / "fonts").iterdir())) == 1

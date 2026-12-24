@@ -182,6 +182,10 @@ class Engine:
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
                 self.state.cache_font(sig, digest, faces)
                 cached = {"digest": digest, "faces": json.dumps(faces), "error": None}
+            except (OSError, MemoryError) as exc:
+                # Not about the font itself, e.g. permissions: try again next time.
+                plan.note(f"Unreadable font {label}: {type(exc).__name__}")
+                return None
             except Exception as exc:
                 # Any parser failure only disqualifies this font, never the import.
                 error = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
