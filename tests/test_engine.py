@@ -1,4 +1,5 @@
 import errno
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -419,3 +420,20 @@ def test_vobsub_bitmap_upgrade_keeps_pair_in_sync(tmp_path):
     assert list(api.library.glob("*.idx")) == [old_index]
     assert len(list(api.library.glob("*.sub"))) == 1
     assert next(api.library.glob("*.sub")).stem == next(api.library.glob("*.idx")).stem
+
+
+def test_journal_with_old_device_numbers_is_migrated(tmp_path):
+    """Links recorded before a reboot changed st_dev are still ours after the upgrade."""
+    engine, event, subtitle, api = setup(tmp_path)
+    engine.process(event)
+    db = engine.state.db
+    row = engine.state.links("1:10")[0]
+    old = json.dumps([987654, *json.loads(row["signature"])])
+    db.execute("UPDATE links SET signature=?", (old,))
+    db.execute("PRAGMA user_version=0")
+    db.commit()
+    engine.state = State(engine.config.database)
+    assert engine.state.links("1:10")[0]["signature"] == row["signature"]
+    api.video = api.video.rename(api.library / "New Name.mkv")
+    engine.process({"eventType": "Rename", "series": {"id": 1}})
+    assert [p.name for p in api.library.glob("*.ass")] == ["New Name.ru.ass"]

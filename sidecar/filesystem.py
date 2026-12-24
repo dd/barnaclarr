@@ -7,11 +7,20 @@ from pathlib import Path
 import stat
 
 
+def fingerprint(st: os.stat_result) -> str:
+    """Identity kept in the journal: inode, size and mtime.
+
+    The device number is left out: ZFS assigns it at mount time, so it may differ
+    after a reboot. All media is on one filesystem, where the inode is unique.
+    """
+    return json.dumps([st.st_ino, st.st_size, st.st_mtime_ns])
+
+
 def signature(path: Path) -> str:
     st = path.lstat()
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"Not a regular file: {path}")
-    return json.dumps([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns])
+    return fingerprint(st)
 
 
 @contextmanager
@@ -38,8 +47,7 @@ def link(source: Path, destination: Path, expected: str):
     """Create a verified hardlink; EXDEV and EACCES propagate without fallback."""
     with parent_fd(source) as src, parent_fd(destination, create=True) as dst:
         st = os.stat(source.name, dir_fd=src, follow_symlinks=False)
-        current = json.dumps([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns])
-        if not stat.S_ISREG(st.st_mode) or current != expected:
+        if not stat.S_ISREG(st.st_mode) or fingerprint(st) != expected:
             raise ValueError("Source changed after planning")
         os.link(
             source.name, destination.name, src_dir_fd=src, dst_dir_fd=dst, follow_symlinks=False
@@ -62,8 +70,7 @@ def remove_owned(path: Path, expected: str) -> bool:
             st = os.stat(path.name, dir_fd=fd, follow_symlinks=False)
         except FileNotFoundError:
             return True
-        actual = json.dumps([st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns])
-        if not stat.S_ISREG(st.st_mode) or actual != expected:
+        if not stat.S_ISREG(st.st_mode) or fingerprint(st) != expected:
             return False
         os.unlink(path.name, dir_fd=fd)
         return True
