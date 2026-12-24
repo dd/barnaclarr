@@ -322,3 +322,43 @@ def test_health_command_uses_configured_port(tmp_path, monkeypatch, capsys):
         server.server_close()
     assert (healthy.value.code, failing.value.code) == (0, 1)
     assert "503" in capsys.readouterr().out
+
+
+def test_sigterm_stops_the_server_cleanly(tmp_path):
+    """`docker stop` ends the server with code 0 instead of a kill after the timeout."""
+    import os
+    from pathlib import Path
+    import socket
+    import subprocess
+    import sys
+    import time
+    from urllib.request import urlopen
+
+    root = tmp_path.resolve()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {
+        **os.environ,
+        "BARNACLARR_DOWNLOAD_ROOTS": str(root / "downloads"),
+        "BARNACLARR_LIBRARY_ROOTS": str(root / "library"),
+        "BARNACLARR_FONT_ROOT": str(root / "fonts"),
+        "BARNACLARR_DATABASE": str(root / "state.db"),
+        "BARNACLARR_SONARR_URL": "http://127.0.0.1:1",
+        "BARNACLARR_WEBHOOK_TOKEN": "x" * 32,
+        "BARNACLARR_PORT": str(port),
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-m", "sidecar", "serve"], env=env, cwd=Path(__file__).parent.parent
+    )
+    try:
+        for _ in range(100):
+            try:
+                urlopen(f"http://127.0.0.1:{port}/health", timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        process.terminate()
+        assert process.wait(timeout=10) == 0
+    finally:
+        process.kill()

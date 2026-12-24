@@ -11,6 +11,8 @@ services:
     image: ghcr.io/dd/barnaclarr:0.1.0
     user: "568:568"
     restart: unless-stopped
+    # Lets the current job finish when the container stops.
+    stop_grace_period: 40s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]

@@ -8,6 +8,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import signal
 import sys
 from urllib.request import urlopen
 
@@ -108,6 +109,9 @@ def main():
             lock = stack.enter_context(config.database.with_suffix(".lock").open("a"))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == "serve":
+            # As PID 1 in a container the default action is ignored: Docker would wait
+            # and kill the process. Exiting lets the worker finish its current job.
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
             serve(config)
             return
         state = State(config.database)

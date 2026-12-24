@@ -7,6 +7,8 @@ services:
       context: ..
     user: "${PUID:-568}:${PGID:-568}"
     restart: unless-stopped
+    # Lets the current job finish when the container stops.
+    stop_grace_period: 40s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
