@@ -14,7 +14,15 @@ from .state import State
 LOG = logging.getLogger(__name__)
 
 
-def handler_class(config):
+class Health:
+    """Whether the queue worker is able to run; /health turns 503 while it is not."""
+
+    def __init__(self):
+        self.ok = True
+
+
+def handler_class(config, health: Health | None = None):
+    health = health or Health()
     token = config.token()
     if len(token) < 32:
         raise ValueError("Webhook token must contain at least 32 characters")
@@ -38,10 +46,12 @@ def handler_class(config):
             self.wfile.write(body)
 
         def do_GET(self):
-            self.respond(
-                200 if self.path == "/health" else 404,
-                {"status": "ok"} if self.path == "/health" else {"error": "not found"},
-            )
+            if self.path != "/health":
+                self.respond(404, {"error": "not found"})
+            elif health.ok:
+                self.respond(200, {"status": "ok"})
+            else:
+                self.respond(503, {"status": "error", "error": "queue worker is failing, see logs"})
 
         def do_POST(self):
             app = {"/webhook/sonarr": "sonarr", "/webhook/radarr": "radarr"}.get(self.path)
@@ -100,9 +110,22 @@ def describe_error(exc: Exception) -> str:
     return f"{type(exc).__name__}: {message}"[:1000] if message else type(exc).__name__
 
 
-def worker(config, stop: threading.Event):
+def worker(config, stop: threading.Event, health: Health | None = None, pause: float = 5):
+    """Keep the queue running: a database error reopens it instead of ending the thread."""
+    health = health or Health()
+    while not stop.is_set():
+        try:
+            _work(config, stop, health)
+        except Exception as exc:
+            health.ok = False
+            LOG.error("queue worker failed, restarting in %gs: %s", pause, describe_error(exc))
+            stop.wait(pause)
+
+
+def _work(config, stop: threading.Event, health: Health):
     state = State(config.database)
     try:
+        # Also requeues a job whose result could not be saved before a restart.
         state.recover()
         engine = Engine(
             config,
@@ -112,12 +135,14 @@ def worker(config, stop: threading.Event):
         )
         while not stop.is_set():
             job = state.next_job()
+            health.ok = True
             if job is None:
                 stop.wait(1)
                 continue
-            payload = json.loads(job["payload"])
-            label = f"[{event_app(payload)}] job={job['id']}"
+            label = f"job={job['id']}"
             try:
+                payload = json.loads(job["payload"])
+                label = f"[{event_app(payload)}] {label}"
                 engine.process(payload, label)
             except Exception as exc:
                 # This is the job isolation boundary: preserve failed work and retry.
@@ -132,8 +157,9 @@ def worker(config, stop: threading.Event):
 
 def serve(config):
     stop = threading.Event()
-    thread = threading.Thread(target=worker, args=(config, stop), daemon=True)
-    server = HTTPServer(("0.0.0.0", config.port), handler_class(config))
+    health = Health()
+    thread = threading.Thread(target=worker, args=(config, stop, health), daemon=True)
+    server = HTTPServer(("0.0.0.0", config.port), handler_class(config, health))
     thread.start()
     try:
         server.serve_forever(poll_interval=0.5)

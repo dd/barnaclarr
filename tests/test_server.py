@@ -1,5 +1,6 @@
 from io import BytesIO
 import json
+import sqlite3
 
 import pytest
 
@@ -229,3 +230,59 @@ def test_worker_failure_is_tagged_with_app(tmp_path, caplog):
         .getMessage()
         .startswith("[radarr] job=1 attempt=1 failed: ValueError: Radarr event received")
     )
+
+
+def get_health(config, health):
+    sock = FakeSocket(b"GET /health HTTP/1.0\r\n\r\n")
+    handler_class(config, health)(sock, ("127.0.0.1", 0), None)
+    return sock.output
+
+
+def test_worker_survives_database_error_and_health_reports_it(tmp_path, monkeypatch):
+    """A failing database turns /health 503; the worker recovers and runs the queue."""
+    import threading
+
+    from sidecar.server import Health, worker
+
+    config, _ = request(tmp_path, {"eventType": "Rename", "series": {"id": 1}})
+    stop, health, during = threading.Event(), Health(), []
+    original, wait = State.next_job, stop.wait
+    calls = []
+
+    def next_job(self):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        if len(calls) == 3:
+            stop.set()
+        return original(self)
+
+    def record(timeout):
+        during.append(get_health(config, health))
+        return wait(0)
+
+    monkeypatch.setattr(State, "next_job", next_job)
+    monkeypatch.setattr(stop, "wait", record)
+    worker(config, stop, health)
+    assert b"503" in during[0]
+    assert b"200" in get_health(config, health)
+    state = State(config.database)
+    assert state.db.execute("SELECT attempts FROM jobs").fetchone()[0] == 1
+    state.close()
+
+
+def test_corrupt_queued_payload_fails_only_its_job(tmp_path):
+    """An unreadable payload is a failed attempt, not a crash of the worker."""
+    import threading
+
+    from sidecar.server import Health, _work
+
+    config, _ = request(tmp_path, {"eventType": "Rename", "series": {"id": 1}})
+    state = State(config.database)
+    state.db.execute("UPDATE jobs SET payload='{'")
+    state.db.commit()
+    stop = threading.Event()
+    stop.wait = lambda timeout: stop.set()
+    _work(config, stop, Health())
+    assert "JSONDecodeError" in state.db.execute("SELECT error FROM jobs").fetchone()[0]
+    state.close()
