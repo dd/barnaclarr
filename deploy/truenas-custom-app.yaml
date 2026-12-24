@@ -31,6 +31,11 @@ services:
       # Optional: movies from Radarr too (webhook /webhook/radarr). Remove if unused.
       BARNACLARR_RADARR_URL: http://host.docker.internal:7878
       BARNACLARR_RADARR_API_KEY: <Radarr Settings > General > API Key>
+      # Optional: refresh a video in Jellyfin as soon as its tracks change.
+      # BARNACLARR_JELLYFIN_URL: http://host.docker.internal:8096
+      # BARNACLARR_JELLYFIN_API_KEY: <Jellyfin Dashboard > API Keys>
+      # Only if Jellyfin mounts the media elsewhere: <path here>=<path in Jellyfin>.
+      # BARNACLARR_JELLYFIN_PATHS: /mnt/media=/media
       # Random string of 32+ characters, e.g. `openssl rand -hex 32`.
       BARNACLARR_WEBHOOK_TOKEN: <webhook token>
       BARNACLARR_DEFAULT_LANGUAGE: und

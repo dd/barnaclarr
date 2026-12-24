@@ -15,6 +15,7 @@ from urllib.request import urlopen
 from .config import Config
 from .engine import Engine, event_app, event_subject
 from .server import serve
+from .jellyfin import Jellyfin
 from .sonarr import Radarr, Sonarr
 from .state import State
 
@@ -122,6 +123,7 @@ def main():
                     Sonarr(config) if config.sonarr_url else None,
                     state,
                     Radarr(config) if config.radarr_url else None,
+                    Jellyfin(config) if config.jellyfin_url else None,
                 )
                 payload = json.loads(args.payload.read_text())
                 report = engine.process(payload, f"[{event_app(payload)}] event")

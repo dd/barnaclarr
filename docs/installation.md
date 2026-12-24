@@ -31,6 +31,9 @@
 | `BARNACLARR_SONARR_API_KEY` или `BARNACLARR_SONARR_API_KEY_FILE` | если задан Sonarr | ключ из Sonarr Settings > General, значением или путём к файлу |
 | `BARNACLARR_RADARR_URL` | Sonarr и/или Radarr | адрес Radarr из контейнера, вебхук Radarr — `/webhook/radarr` |
 | `BARNACLARR_RADARR_API_KEY` или `BARNACLARR_RADARR_API_KEY_FILE` | если задан Radarr | ключ из Radarr Settings > General, значением или путём к файлу |
+| `BARNACLARR_JELLYFIN_URL` | нет | адрес Jellyfin из контейнера; если задан, видео обновляется в Jellyfin сразу после изменения дорожек |
+| `BARNACLARR_JELLYFIN_API_KEY` или `BARNACLARR_JELLYFIN_API_KEY_FILE` | если задан Jellyfin | ключ из Jellyfin Dashboard > API Keys, значением или путём к файлу |
+| `BARNACLARR_JELLYFIN_PATHS` | нет | если Jellyfin видит медиатеку по другому пути: `/mnt/media=/media`, несколько пар через запятую |
 | `BARNACLARR_WEBHOOK_TOKEN` или `BARNACLARR_WEBHOOK_TOKEN_FILE` | для сервера | случайная строка от 32 символов, например `openssl rand -hex 32` |
 | `BARNACLARR_DRY_RUN` | нет, `true` | `false` включает запись в медиатеку |
 | `BARNACLARR_DEFAULT_LANGUAGE` | нет, `und` | язык дорожек без языковой метки, например `en` или `ru` |

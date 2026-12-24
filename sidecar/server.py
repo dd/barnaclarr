@@ -8,6 +8,7 @@ import re
 import threading
 
 from .engine import Engine, event_app, event_subject
+from .jellyfin import Jellyfin
 from .sonarr import Radarr, Sonarr
 from .state import State
 
@@ -132,6 +133,7 @@ def _work(config, stop: threading.Event, health: Health):
             Sonarr(config) if config.sonarr_url else None,
             state,
             Radarr(config) if config.radarr_url else None,
+            Jellyfin(config) if config.jellyfin_url else None,
         )
         while not stop.is_set():
             job = state.next_job()

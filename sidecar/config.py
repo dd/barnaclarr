@@ -21,6 +21,10 @@ ENVIRONMENT = {
     "RADARR_URL": ("radarr_url", "str"),
     "RADARR_API_KEY": ("radarr_api_key", "str"),
     "RADARR_API_KEY_FILE": ("radarr_api_key_file", "path"),
+    "JELLYFIN_URL": ("jellyfin_url", "str"),
+    "JELLYFIN_API_KEY": ("jellyfin_api_key", "str"),
+    "JELLYFIN_API_KEY_FILE": ("jellyfin_api_key_file", "path"),
+    "JELLYFIN_PATHS": ("jellyfin_paths", "map"),
     "API_VERSION": ("api_version", "str"),
     "WEBHOOK_TOKEN": ("webhook_token", "str"),
     "WEBHOOK_TOKEN_FILE": ("webhook_token_file", "path"),
@@ -66,6 +70,12 @@ class Config:
     api_key_file: Path = Path("/config/sonarr-api-key")
     radarr_api_key: str = field(default="", repr=False)
     radarr_api_key_file: Path = Path("/config/radarr-api-key")
+    # Optional: refresh videos in Jellyfin after their tracks change.
+    jellyfin_url: str = ""
+    jellyfin_api_key: str = field(default="", repr=False)
+    jellyfin_api_key_file: Path = Path("/config/jellyfin-api-key")
+    # Folder here -> the same folder in Jellyfin's container, if they differ.
+    jellyfin_paths: dict[str, str] = field(default_factory=dict)
     webhook_token: str = field(default="", repr=False)
     webhook_token_file: Path = Path("/config/webhook-token")
     dry_run: bool = True
@@ -81,6 +91,9 @@ class Config:
 
     def radarr_key(self) -> str:
         return self.radarr_api_key or self.radarr_api_key_file.read_text().strip()
+
+    def jellyfin_key(self) -> str:
+        return self.jellyfin_api_key or self.jellyfin_api_key_file.read_text().strip()
 
     def token(self) -> str:
         return self.webhook_token or self.webhook_token_file.read_text().strip()
@@ -111,6 +124,7 @@ class Config:
             "database",
             "api_key_file",
             "radarr_api_key_file",
+            "jellyfin_api_key_file",
             "webhook_token_file",
         ):
             if key in data:
@@ -129,7 +143,11 @@ class Config:
                     raise ValueError("Download and destination roots must not overlap")
         if not config.sonarr_url and not config.radarr_url:
             raise ValueError("Set BARNACLARR_SONARR_URL and/or BARNACLARR_RADARR_URL")
-        for name, url in (("SONARR", config.sonarr_url), ("RADARR", config.radarr_url)):
+        for name, url in (
+            ("SONARR", config.sonarr_url),
+            ("RADARR", config.radarr_url),
+            ("JELLYFIN", config.jellyfin_url),
+        ):
             if url and not url.startswith(("http://", "https://")):
                 raise ValueError(f"BARNACLARR_{name}_URL must be an http(s) address")
         if config.api_version not in {"v3", "v5"}:
@@ -168,6 +186,13 @@ def _parse(name: str, value: str, kind: str):
         # A JSON array allows commas inside paths; otherwise a comma-separated list.
         items = json.loads(value) if value.startswith("[") else value.split(",")
         return [item.strip() for item in items if item.strip()]
+    if kind == "map":
+        pairs = [item.split("=") for item in value.split(",") if item.strip()]
+        if any(
+            len(pair) != 2 or not all(p.strip().startswith("/") for p in pair) for pair in pairs
+        ):
+            raise ValueError(f"BARNACLARR_{name} must look like /mnt/media=/media")
+        return {ours.strip(): theirs.strip() for ours, theirs in pairs}
     if kind == "bool":
         if value.lower() in {"1", "true", "yes", "on"}:
             return True

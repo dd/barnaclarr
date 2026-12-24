@@ -55,6 +55,7 @@ class Plan:
     videos: list[str] = field(default_factory=list)
     extras: int = 0
     origins: dict[str, str] = field(default_factory=dict)
+    targets: list[Path] = field(default_factory=list)  # Library videos of this event.
     # Problems with single tracks: the rest of the event is applied, then the job
     # fails with the first of them. Owners with one keep their old tracks.
     errors: list[Exception] = field(default_factory=list)
@@ -127,8 +128,9 @@ def owner_key(series_id: int, ids: set[int]) -> str:
 
 
 class Engine:
-    def __init__(self, config: Config, sonarr, state: State, radarr=None):
+    def __init__(self, config: Config, sonarr, state: State, radarr=None, jellyfin=None):
         self.config, self.sonarr, self.state, self.radarr = config, sonarr, state, radarr
+        self.jellyfin = jellyfin
 
     def _add(self, plan: Plan, source: Path, dest: Path, owner: str, suffix: str, kind: str):
         confined(dest, self.config.library_roots + [self.config.font_root])
@@ -326,6 +328,7 @@ class Engine:
 
     def _import_item(self, plan, item: "Import", episodes, batch: "Batch", movie: bool):
         file_id, owner, target, ids = item.file_id, item.owner, item.target, item.ids
+        plan.targets.append(target)
         if not item.source:
             raise ValueError("No sourcePath; use On Import, or replay with explicit sourcePath")
         source = confined(Path(item.source), self.config.download_roots, exists=True)
@@ -586,6 +589,7 @@ class Engine:
             except FILE_ERRORS as exc:
                 plan.fail(exc, owner)
                 continue
+            plan.targets.append(target)
             taken = set()
             # Newest first: a partly matched upgrade keeps old tracks, and one with
             # the same name is superseded by the new version (then retired as unwanted).
@@ -710,12 +714,26 @@ class Engine:
         self.state.db.commit()
         report["linked"].append(action.destination)
 
+    def _refresh(self, plan: Plan, report: dict):
+        """Point Jellyfin at the videos whose tracks were just added or removed."""
+        if self.jellyfin is None:
+            return
+        changed = report["linked"] + report["removed"]
+        videos = [
+            v
+            for v in plan.targets
+            if any(path.startswith(str(v.with_suffix("")) + ".") for path in changed)
+        ]
+        if videos:
+            self.jellyfin.updated(videos)
+
     def process(self, payload: dict, label: str = "event") -> dict:
         plan = self.plan(payload)
         result = self._apply(plan)
         for line in summarize(payload, result, label):
             LOG.info(line)
         LOG.debug("%s report %s", label, json.dumps(result, ensure_ascii=False))
+        self._refresh(plan, result)
         if plan.errors:
             # Retried as a whole: tracks already in place are recognized.
             raise plan.errors[0]

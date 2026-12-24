@@ -94,7 +94,6 @@ docker build -t ghcr.io/dd/barnaclarr:dev .
 
 - [ ] Обработка медиатеки, импортированной до установки модуля, по истории импорта Sonarr и Radarr.
 - [ ] Удаление созданных модулем дорожек и шрифтов, когда Sonarr или Radarr удаляет файл (On Episode File Delete, On Movie File Delete).
-- [ ] Обновление библиотеки Jellyfin после создания дорожек, без ручного сканирования.
 - [ ] Точная граница раздачи через qBittorrent по `downloadId` из события.
 - [ ] `BARNACLARR_PATH_MAPPINGS`: подмена путей, если контейнер подключён не так, как Sonarr или Radarr.
 - [ ] Автоочистка старых выполненных задач в `jobs`.
