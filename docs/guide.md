@@ -1,17 +1,19 @@
-# Руководство пользователя
+# User guide
 
-Пошаговая инструкция: что делает Barnaclarr, как поставить его в TrueNAS, подключить к Sonarr и проверить. Справочные подробности — в [installation.md](installation.md), требования к дискам — в [storage.md](storage.md).
+[Русская версия](guide.ru.md)
+
+What Barnaclarr does, how to install it on TrueNAS, connect it to Sonarr, Radarr and Jellyfin, and check that it works. All settings are listed in the [README](../README.md#configuration).
 
 
-## Что делает модуль
+## What it does
 
-Многие раздачи, особенно аниме, содержат кроме видео отдельные аудиодорожки (дубляж и озвучки на разных языках, комментарии), субтитры и шрифты к ним, разложенные по папкам. Sonarr импортирует в медиатеку только видео, а Jellyfin видит дополнительные дорожки, только если они лежат рядом с видео и называются так же.
+Many releases, anime especially, hold more than video: dubs, commentaries, subtitles and their fonts, sorted into folders. Sonarr imports only the video, and Jellyfin finds extra tracks only when they lie next to the video and share its name.
 
-Модуль не привязан к конкретному языку или трекеру: язык и название дорожки он берёт из структуры раздачи. Ниже пример раздачи с русскими озвучками; так же обрабатываются английские, немецкие и любые другие.
+Barnaclarr is not tied to a language or a tracker: it reads the language and the title of a track from the structure of the release. The example below has Russian dubs; English, German and others work the same way.
 
-После каждого импорта Sonarr модуль находит в раздаче дорожки этой серии, кладёт их рядом с видео под правильными именами и собирает шрифты. Файлы не копируются: создаются hardlinks, поэтому место на диске не расходуется, а раздача продолжает раздаваться.
+After each import it finds the tracks of that episode in the release, puts them next to the video under the right names, and collects the fonts. Files are not copied. They are hardlinked, so they take no disk space and the torrent keeps seeding.
 
-**Было в раздаче:**
+**The release:**
 
 ```
 [Erai-raws] Hataraku Saibou [1080p]/
@@ -30,7 +32,7 @@
 └── [Erai-raws] Hataraku Saibou - 01 [1080p].mkv
 ```
 
-**Стало в медиатеке** (видео импортировал и переименовал Sonarr, остальное — модуль):
+**The library** (Sonarr imported and renamed the video, Barnaclarr did the rest):
 
 ```
 Cells at Work! (2018)/Season 01/
@@ -46,26 +48,26 @@ Cells at Work! (2018)/Season 01/
     └── ...
 ```
 
-В Jellyfin в меню аудио появятся «AniLibria — Russian» и «StudioBand — Russian», в субтитрах — «laci», «laci Signs» и так далее (язык здесь взят из `BARNACLARR_DEFAULT_LANGUAGE`, потому что в папках раздачи он не указан). Шрифты дополнительно попадают в общую папку `.barnaclarr-fonts`, которую можно подключить к Jellyfin.
+Jellyfin then offers "AniLibria - Russian" and "StudioBand - Russian" in the audio menu, and "laci", "laci Signs" and so on among the subtitles. The folders in this release do not name a language, so here it comes from `BARNACLARR_DEFAULT_LANGUAGE`. The fonts also go into the shared folder `.barnaclarr-fonts`, which you can connect to Jellyfin.
 
-Модуль ничего не скачивает, не переименовывает видео и не меняет файлы раздачи.
-
-
-## Что нужно заранее
-
-- **TrueNAS SCALE** с приложениями Sonarr и/или Radarr, торрент-клиентом (например, qBittorrent) и Jellyfin.
-- **Загрузки и медиатека в одном dataset.** Hardlink возможен только внутри одной файловой системы. Например, dataset `media` с папками `downloads/` и `anime/`. Подробнее и как проверить — в [storage.md](storage.md).
-- **Sonarr импортирует hardlinks:** Settings → Media Management → Use Hardlinks instead of Copy.
-- **Пути совпадают в Sonarr и торрент-клиенте:** оба видят один и тот же dataset под одним и тем же путём, например `/mnt/media`.
+Barnaclarr downloads nothing, does not rename videos and does not change the files of the release.
 
 
-## Быстрый старт в TrueNAS
+## Before you start
 
-Ниже `/mnt/tank/media` — твой dataset с загрузками и медиатекой, `/mnt/tank/apps/barnaclarr` — место для служебных файлов модуля. Подставь свои пути.
+- **TrueNAS SCALE** with Sonarr and/or Radarr, a torrent client such as qBittorrent, and Jellyfin.
+- **Downloads and the library in one dataset.** A hardlink is only possible inside one filesystem. For example, a `media` dataset with the folders `downloads/` and `anime/`. Details and a way to check are in [storage.md](storage.md) (in Russian).
+- **Sonarr imports with hardlinks:** Settings → Media Management → Use Hardlinks instead of Copy.
+- **The same paths in Sonarr and the torrent client:** both see the dataset under one path, for example `/mnt/media`.
 
-### 1. Папка для служебной базы
 
-Модуль хранит очередь событий и журнал созданных ссылок в SQLite. В shell TrueNAS:
+## Quick start on TrueNAS
+
+Below, `/mnt/tank/media` is your dataset with downloads and library, and `/mnt/tank/apps/barnaclarr` is the place for the service's own files. Replace both with your paths.
+
+### 1. Folder for the database
+
+Barnaclarr keeps its queue of events and the journal of created links in SQLite. In the TrueNAS shell:
 
 ```sh
 sudo mkdir -p /mnt/tank/apps/barnaclarr/state
@@ -73,79 +75,81 @@ sudo chown -R 568:568 /mnt/tank/apps/barnaclarr
 sudo chmod 700 /mnt/tank/apps/barnaclarr/state
 ```
 
-### 2. Токен для вебхука
+### 2. Webhook token
 
-Случайная строка, которой Sonarr будет подписывать запросы:
+A random string that Sonarr sends with every request:
 
 ```sh
 openssl rand -hex 32
 ```
 
-Сохрани её: она понадобится дважды, в приложении и в Sonarr.
+Keep it: you need it twice, in the app and in Sonarr.
 
-### 3. Установка
+### 3. Installation
 
-Apps → Discover Apps → ⋮ → **Install via YAML**. Имя приложения: `barnaclarr`. Возьми [deploy/truenas-custom-app.yaml](../deploy/truenas-custom-app.yaml) и замени в нём:
+Apps → Discover Apps → ⋮ → **Install via YAML**. Name the app `barnaclarr`. Take [deploy/truenas-custom-app.yaml](../deploy/truenas-custom-app.yaml) and change:
 
-| Что | Пример | Пояснение |
+| What | Example | Meaning |
 | --- | --- | --- |
-| `/mnt/tank/media` в `volumes` | `/mnt/tank/media` | твой dataset, внутри контейнера он будет `/mnt/media` |
-| `/mnt/tank/apps/barnaclarr/state` | | папка из шага 1 |
-| `BARNACLARR_DOWNLOAD_ROOTS` | `/mnt/media/downloads/anime` | папки категорий торрент-клиента, через запятую; путь внутри контейнера |
-| `BARNACLARR_LIBRARY_ROOTS` | `/mnt/media/anime` | корневые папки сериалов в Sonarr, через запятую |
-| `BARNACLARR_SONARR_URL` | `http://host.docker.internal:8989` | порт, на котором приложение Sonarr опубликовано в TrueNAS (8989 у Sonarr по умолчанию); если не подключается — LAN IP NAS |
+| `/mnt/tank/media` in `volumes` | `/mnt/tank/media` | Your dataset; inside the container it is `/mnt/media` |
+| `/mnt/tank/apps/barnaclarr/state` | | The folder from step 1 |
+| `BARNACLARR_DOWNLOAD_ROOTS` | `/mnt/media/downloads/anime` | Category folders of the torrent client, separated by commas, as the container sees them |
+| `BARNACLARR_LIBRARY_ROOTS` | `/mnt/media/anime` | Root folders of Sonarr, separated by commas |
+| `BARNACLARR_SONARR_URL` | `http://host.docker.internal:8989` | The port Sonarr is published on in TrueNAS; if it does not connect, use the LAN IP of the NAS |
 | `BARNACLARR_SONARR_API_KEY` | | Sonarr → Settings → General → API Key |
-| `BARNACLARR_WEBHOOK_TOKEN` | | строка из шага 2 |
-| `BARNACLARR_DEFAULT_LANGUAGE` | `en`, `ru`, `de`… | язык дорожек, у которых в папках раздачи не указан язык; по умолчанию `und` (не определён) |
-| `TZ` | `Europe/Berlin` | часовой пояс для времени в логах |
+| `BARNACLARR_WEBHOOK_TOKEN` | | The string from step 2 |
+| `BARNACLARR_DEFAULT_LANGUAGE` | `en`, `ru`, `de` | Language of tracks whose folders do not name one; `und` (undetermined) by default |
+| `TZ` | `Europe/Berlin` | Time zone of the logs |
 
-`BARNACLARR_DRY_RUN` оставь `"true"`: в этом режиме модуль только пишет в лог, что сделал бы, и ничего не создаёт.
+If you do not use Radarr, remove both `BARNACLARR_RADARR_*` lines.
 
-Все переменные описаны в разделе [Configuration](installation.md#configuration).
+Leave `BARNACLARR_DRY_RUN` at `"true"`: in this mode Barnaclarr only logs what it would do and creates nothing.
 
-### 4. Проверка запуска
+All variables are described in the [README](../README.md#configuration).
 
-Приложение должно перейти в состояние Running. В shell TrueNAS:
+### 4. Check that it runs
+
+The app should become Running. In the TrueNAS shell:
 
 ```sh
 curl -s http://localhost:8787/health
 ```
 
-Ответ `{"status": "ok"}` значит, что модуль работает и обрабатывает очередь. Ответ `503` значит, что очередь не обрабатывается, например из-за ошибки базы: причина в логах, модуль сам пробует восстановиться. Если приложение не стартует, открой его логи: при ошибке в настройках там будет сообщение с именем переменной.
+`{"status": "ok"}` means that Barnaclarr runs and processes its queue. A `503` means that the queue is stuck, for example because of a database error: the reason is in the logs, and the service keeps trying to recover. If the app does not start, open its logs: a wrong setting is reported there by name.
 
 
-## Настройка Sonarr
+## Sonarr
 
-### Вебхук
+### Webhook
 
 Sonarr → Settings → Connect → + → **Webhook**:
 
 - **Name:** `barnaclarr`
-- **Triggers:** On File Import, On File Upgrade, On Rename. On Import Complete не включай: те же события пришли бы дважды.
-- **Tags:** для первой проверки — тег одного сериала. Потом тег можно убрать.
-- **Webhook URL:** `http://<IP NAS>:8787/webhook/sonarr`. Адрес должен быть доступен из контейнера Sonarr; обычно подходит LAN IP NAS или адрес шлюза Docker-сети, через который Sonarr ходит к торрент-клиенту.
+- **Triggers:** On File Import, On File Upgrade, On Rename. Leave On Import Complete off, or the same events arrive twice.
+- **Tags:** for a first test, the tag of a single series. You can remove it later.
+- **Webhook URL:** `http://<NAS IP>:8787/webhook/sonarr`. The address must be reachable from the Sonarr container. The LAN IP of the NAS usually works, as does the gateway of the Docker network through which Sonarr reaches the torrent client.
 - **Method:** POST
-- **Username / Password:** пусто.
-- **Headers** (видно после Show Advanced): ключ `Authorization`, значение `Bearer <токен из шага 2>`.
+- **Username / Password:** empty.
+- **Headers** (visible after Show Advanced): key `Authorization`, value `Bearer <token from step 2>`.
 
-Нажми **Test**: должна появиться зелёная галочка. Сохрани.
+Press **Test**: a green check mark should appear. Save.
 
 ### Import Extra Files
 
-Settings → Media Management → Import Extra Files. Если Sonarr тоже импортирует аудио и субтитры, он может занять то же имя файла, и модуль пропустит эту дорожку, а задача завершится ошибкой. Убери из списка расширений всё, чем занимается модуль:
+Settings → Media Management → Import Extra Files. If Sonarr imports audio and subtitles too, it can take the same file name. Barnaclarr then skips that track and the job ends with an error. Remove everything Barnaclarr handles from the list of extensions:
 
 ```
 srt, ass, ssa, sub, idx, mka, mp3, ac3, flac, m4a, aac
 ```
 
-Оставь, например, `nfo, jpg, jpeg, png`. Список общий для всех сериалов: если дорожки нужны и обычным сериалам, добавь их корневые папки в `BARNACLARR_LIBRARY_ROOTS`, а папки их загрузок — в `BARNACLARR_DOWNLOAD_ROOTS`.
+Keep the rest, for example `nfo, jpg, jpeg, png`. The list applies to all series. If your other series need tracks too, add their root folders to `BARNACLARR_LIBRARY_ROOTS` and their download folders to `BARNACLARR_DOWNLOAD_ROOTS`.
 
 
-## Настройка Radarr
+## Radarr
 
-Фильмы обрабатываются так же, как сериалы; Sonarr и Radarr можно подключить оба или только один из них.
+Movies work like series. You can connect both Sonarr and Radarr, or only one of them.
 
-1. **Настройки модуля:** добавь в `environment` адрес и ключ Radarr, а в списки папок — категорию загрузок Radarr и корневую папку фильмов:
+1. **Barnaclarr settings:** add the address and key of Radarr to `environment`, and add Radarr's download category and movie folder to the folder lists:
 
    ```yaml
    BARNACLARR_RADARR_URL: http://host.docker.internal:7878
@@ -154,34 +158,36 @@ srt, ass, ssa, sub, idx, mka, mp3, ac3, flac, m4a, aac
    BARNACLARR_LIBRARY_ROOTS: /mnt/media/anime,/mnt/media/movies
    ```
 
-   Переразверни приложение.
-2. **Вебхук в Radarr:** Settings → Connect → + → Webhook, всё как для Sonarr, кроме адреса: `http://<IP NAS>:8787/webhook/radarr`. Триггеры: On File Import, On File Upgrade, On Rename. Токен тот же.
-3. **Import Extra Files** в Radarr (Settings → Media Management) — так же убери аудио и субтитры из списка расширений.
+   Redeploy the app.
+2. **Webhook in Radarr:** Settings → Connect → + → Webhook, all as in Sonarr except the address: `http://<NAS IP>:8787/webhook/radarr`. Triggers: On File Import, On File Upgrade, On Rename. The token is the same.
+3. **Import Extra Files** in Radarr (Settings → Media Management): remove audio and subtitles from the list here too.
 
-Как модуль находит дорожки фильма: если в раздаче (без папок бонусов) одно видео, все дорожки относятся к нему, даже если называются иначе (`Akira.rus.srt` рядом с `Akira.1988.1080p.BluRay.mkv`). Если видео несколько — например, сборник фильмов, — дорожка берётся, только если её имя совпадает с именем видео или номер совпадает с номером соседнего видео; остальные пропускаются с уведомлением `Unrecognized sidecar`. В `mappings` для фильмов указывается ID фильма в Radarr.
+If the release holds one video outside its bonus folders, all tracks belong to it, even under other names (`Akira.rus.srt` next to `Akira.1988.1080p.BluRay.mkv`). If it holds several, such as a movie collection, a track is used only when its name matches the video's name or its number matches the number of a neighbouring video. The others are skipped with the notice `Unrecognized sidecar`. In `mappings`, movies are given by their Radarr movie ID.
 
 
-## Настройка Jellyfin (необязательно)
+## Jellyfin (optional)
 
-Чтобы новые дорожки появлялись без ручного сканирования, создай ключ в Jellyfin (Dashboard → API Keys) и добавь в `environment`:
+This is usually not needed. If Sonarr and Radarr report imports to Jellyfin themselves (Settings → Connect), or the library has real-time monitoring on, Jellyfin sees the tracks as well. A refresh from Barnaclarr helps when tracks appear later, for example when a job succeeds on the second attempt.
+
+Create a key in Jellyfin (Dashboard → API Keys) and add to `environment`:
 
 ```yaml
 BARNACLARR_JELLYFIN_URL: http://host.docker.internal:8096
-BARNACLARR_JELLYFIN_API_KEY: <ключ>
-# Только если Jellyfin видит ту же папку по другому пути:
+BARNACLARR_JELLYFIN_API_KEY: <key>
+# Only if Jellyfin sees the same folder under another path:
 BARNACLARR_JELLYFIN_PATHS: /mnt/media=/media
 ```
 
-После создания дорожек в логе появится `jellyfin: asked to refresh …`. Jellyfin обновляет видео с задержкой, по умолчанию около минуты. Если Jellyfin недоступен, задача всё равно считается выполненной, а в логе будет `jellyfin: refresh failed`. Если запрос прошёл, но дорожек нет, проверь `BARNACLARR_JELLYFIN_PATHS`: неизвестный путь Jellyfin пропускает молча.
+After tracks are created, the log says `jellyfin: asked to refresh …`. Jellyfin refreshes the video after a delay, about a minute by default. If Jellyfin cannot be reached, the job still counts as done and the log says `jellyfin: refresh failed`. If the request succeeds but no tracks appear, check `BARNACLARR_JELLYFIN_PATHS`: Jellyfin silently ignores a path it does not know.
 
 
-## Проверка
+## First import
 
-### 1. Пробный импорт в dry-run
+### 1. Try it in dry run
 
-Импортируй в тестовый сериал новую серию — дождись автоматической загрузки или сделай ручной импорт (см. [сценарии](#раздача-которую-sonarr-не-нашёл-сам)).
+Import a new episode into the test series: wait for an automatic download, or import by hand (see [typical cases](#a-release-that-sonarr-did-not-find)).
 
-В логах приложения (Apps → barnaclarr → Logs) для каждого события Sonarr появится строка о постановке в очередь, а после обработки — итог, раздача, видео и список дорожек с указанием, откуда каждая взята:
+For each event the app's logs (Apps → barnaclarr → Logs) show that a job was queued. Once it is processed, they show the result, the release, the video, and the tracks with their sources:
 
 ```
 [sonarr] job=12 queued: Download Black Lagoon S01E01
@@ -198,188 +204,181 @@ BARNACLARR_JELLYFIN_PATHS: /mnt/media=/media
 [radarr] job=14 [dry-run] Download Akira (1988): would link 2 tracks, 1 fonts
 ```
 
-- `[sonarr]` / `[radarr]` — от кого пришло событие; так помечены все строки задачи, в том числе ошибки.
-- `queued` — Sonarr или Radarr прислал событие, задача поставлена в очередь под этим номером.
-- `release` — папка раздачи, в которой искались дорожки; `video` — файл серии в медиатеке, рядом с которым они появятся.
-- `+` — дорожка: суффикс к имени видео и путь исходного файла внутри раздачи. Шрифты только считаются, без списка.
-- `-` — старая дорожка, которую модуль уберёт (например, при замене на лучший релиз).
-- `!` — уведомление: что пропущено и почему.
-- `nothing to import` с причиной: в раздаче только видео, или дополнительные файлы есть, но ни один не подошёл к этой серии (тогда смотри уведомления `!`).
-- `already in place` — дорожки уже созданы раньше, повторять нечего.
-- `webhook rejected: …` — Sonarr или Radarr прислал запрос, который модуль не принял (например, неверный токен).
+- `[sonarr]` / `[radarr]`: who sent the event. Every line of the job is marked this way, errors too.
+- `queued`: the event arrived and became a job with this number.
+- `release`: the release folder that was searched. `video`: the library file the tracks will appear next to.
+- `+`: a track, with the suffix added to the video name and the source file inside the release. Fonts are only counted.
+- `-`: an old track that will be removed, for example after an upgrade.
+- `!`: a notice about what was skipped and why.
+- `nothing to import`: the release has only video, or none of its extra files fit this episode; then look at the `!` notices.
+- `already in place`: the tracks were created earlier.
+- `webhook rejected: …`: a request was not accepted, for example because of a wrong token.
 
-После включения записи вместо `[dry-run] … would link` будет `linked`. Проверки доступности (health-check) в лог не пишутся. Полный JSON-отчёт по каждой задаче можно включить переменной `BARNACLARR_LOG_LEVEL: DEBUG`.
+With writing turned on, `linked` replaces `[dry-run] … would link`. Health checks are not logged. Set `BARNACLARR_LOG_LEVEL: DEBUG` for a full JSON report of every job.
 
-Список последних задач:
-
-```sh
-sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep barnaclarr) barnaclarr jobs
-```
-
-У задачи должен быть `"status": "done"`.
-
-### 2. Включение записи
-
-Если план выглядит правильно: Apps → barnaclarr → Edit, поставь `BARNACLARR_DRY_RUN: "false"` и сохрани.
-
-События, которые прошли в dry-run, сами не повторяются. Чтобы применить их, верни в очередь задачи, выполненные в dry-run:
+To list the latest jobs, open the shell of the container (Apps → barnaclarr → Workloads → the `>_` icon):
 
 ```sh
-sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep barnaclarr) barnaclarr retry --dry-run
+barnaclarr jobs
 ```
 
-Это безопасно: модуль не создаёт дубликаты и не трогает чужие файлы.
+The job should have `"status": "done"`.
 
-### 3. Результат
+### 2. Turn writing on
 
-- Рядом с серией появились дорожки и папка `fonts/`.
-- Это hardlinks: у дорожки и исходника в раздаче одинаковый inode (первое число), а ссылок не меньше двух (второе число):
+If the plan looks right: Apps → barnaclarr → Edit, set `BARNACLARR_DRY_RUN: "false"` and save.
+
+Events processed in dry run are not repeated on their own. To carry them out, queue them again in the same shell:
+
+```sh
+barnaclarr retry --dry-run
+```
+
+This is safe: Barnaclarr creates no duplicates and does not touch files that are not its own.
+
+### 3. Check the result
+
+- The tracks and a `fonts/` folder are next to the episode.
+- They are hardlinks: the track and its source in the release have the same inode (first number) and at least two links (second number):
 
   ```sh
-  stat -c '%i %h %n' "<дорожка рядом с серией>" "<исходник в раздаче>"
+  stat -c '%i %h %n' "<track next to the episode>" "<source in the release>"
   ```
 
-- Jellyfin: Dashboard → Libraries → Scan All Libraries, затем открой серию и проверь аудио и субтитры в плеере.
+- Jellyfin: if the tracks do not show yet, run Dashboard → Libraries → Scan All Libraries. Then open the episode and check audio and subtitles in the player.
 
-Когда всё устроит, убери тег с вебхука в Sonarr — модуль начнёт работать для всех сериалов.
+When all is well, remove the tag from the webhook in Sonarr. Barnaclarr then works for all series.
 
 
-## Как называются дорожки
+## Track names
 
-Имя собирается из папок раздачи: обозначения языка (`ENG`, `English`, `[rus]`, `German`…) становятся языком дорожки, служебные слова (`Sound`, `Audio`, `Dub`, `Subs`, `Озвучка`, `Full`, `ass`, `5.1`, `DTS`...) отбрасываются, остаётся название группы. Языки распознаются по кодам ISO и названиям на английском и русском.
+Language words in folder names (`ENG`, `English`, `[rus]`, `German`) become the language of the track. Service words (`Sound`, `Dub`, `Subs`, `5.1`) are dropped, and the name of the group remains:
 
-Название берётся из одного места, без склейки: если в имени файла после имени видео есть подпись (`….RikuSempai.rus.ass`), используется она; иначе — самая глубокая папка с названием (`RUS Subs/SovetRomantica/Надписи` → `SovetRomantica`). Поэтому `RUS Subs/RS/….RikuSempai.rus.ass` даёт `RikuSempai`, а не `RS RikuSempai`.
-
-| Путь в раздаче | Суффикс рядом с серией |
+| Path in the release | Added to the video name |
 | --- | --- |
-| `Audio/English Dub/…mka` | `.en.mka` |
-| `German Dub/…mka` | `.de.mka` |
-| `Sounds/Netflix [eng]/…mka` | `.Netflix.en.mka` |
-| `ENG Subs/Crunchyroll ENG/…ass` | `.Crunchyroll.en.ass` |
-| `Subs/Commie [eng]/…ass` | `.Commie.en.ass` |
-| `RuSound/Suzaku&SPAWN2/…mka` | `.Suzaku&SPAWN2.ru.mka` (слитные `RuSound`, `EngSubs` тоже понимаются) |
-| `[Subtitle]/AleX_MytH & Hollow/…ass` | `.AleX_MytH & Hollow.<язык>.ass` |
-| `Subs/GJM/Signs & Songs/…ass` | `.GJM Signs.<язык>.ass` |
-| `Sound/AniLibria/…mka` | `.AniLibria.<язык>.mka` (язык из `BARNACLARR_DEFAULT_LANGUAGE`) |
-| `RUS Sound/JAM Club/…mka` | `.JAM Club.ru.mka` |
-| `RUS Sound [Студийная банда]/…mka` | `.Студийная банда.ru.mka` |
-| `Russian Subtitles [Reanimedia]/Full [ass]/…ass` | `.Reanimedia.ru.ass` |
-| `Subs/SovetRomantica/Надписи/…ass` | `.SovetRomantica Signs.<язык>.ass` |
-| `RUS Subs/…ass` | `.ru.ass` |
+| `Audio/English Dub/….mka` | `.en.mka` |
+| `Sounds/Netflix [eng]/….mka` | `.Netflix.en.mka` |
+| `RUS Sound [Студийная банда]/….mka` | `.Студийная банда.ru.mka` |
+| `Sound/AniLibria/….mka` | `.AniLibria.<language>.mka`, with the language from `BARNACLARR_DEFAULT_LANGUAGE` |
+| `rus_dub.ac3` next to a movie | `.ru.ac3` |
 
-Надписи распознаются по словам `Signs`, `Inscriptions`, `Надписи`. `<язык>` — значение `BARNACLARR_DEFAULT_LANGUAGE`, если в пути язык не указан.
-
-Папки бонусов (`Extras`, `Special`, `SPs`, `Omake`, `BD menu`, `Scan`, `BDCG`, `NCOP`, `OST`...) пропускаются. Если у двух дорожек получилось одинаковое имя, ко второй добавляется номер.
-
-Название и язык можно переопределить правилами, см. [ниже](#свои-названия-и-языки).
+Bonus folders (`Extras`, `Special`, `NCOP`, `OST` and similar) are skipped. All rules and examples are in a [separate document](matching.md).
 
 
-## Типичные сценарии
+## Typical cases
 
-### Обычный импорт
+### An ordinary import
 
-Sonarr сам находит раздачу, скачивает и импортирует серию — модуль срабатывает по вебхуку и раскладывает дорожки. Ничего делать не нужно.
+Sonarr finds, downloads and imports the episode. The webhook starts Barnaclarr, and the tracks are put in place. There is nothing to do.
 
-### Раздача, которую Sonarr не нашёл сам
+### A release that Sonarr did not find
 
-Sonarr ищет по названиям из своих баз, поэтому раздачи, где сериал назван иначе — локализованным названием, на другом языке или с другим годом, — часто не находит. Тогда:
+Sonarr searches by the titles in its databases, so it often misses releases that use a localized title, another language or another year. Then:
 
-1. **Prowlarr:** найди раздачу вручную и нажми Grab. Отправь её в категорию торрент-клиента, папка которой есть в `BARNACLARR_DOWNLOAD_ROOTS`, иначе модуль её не увидит.
-2. **Sonarr:** когда раздача скачалась, нажми Manual Import на странице сериала или в Wanted → Missing (либо открой её в Activity → Queue, если она появилась в очереди), укажи папку раздачи, проверь, что серии сопоставились с нужными эпизодами, и импортируй.
-3. Sonarr отправит тот же вебхук, что и при автоматическом импорте, и модуль подтянет дорожки.
+1. **Prowlarr:** find the release by hand and press Grab. Send it to a torrent client category whose folder is in `BARNACLARR_DOWNLOAD_ROOTS`, or Barnaclarr will not see it.
+2. **Sonarr:** when the download is complete, press Manual Import on the series page or in Wanted → Missing (or open it in Activity → Queue if it is listed there). Choose the release folder, check that the files match the right episodes, and import.
+3. Sonarr sends the same webhook as for an automatic import, and Barnaclarr adds the tracks.
 
-Имена файлов в раздаче могут быть любыми (`… - S01E04 [1080p].mkv`, `ReLIFE 04 [BDRip].mkv`): модуль связывает дорожки с исходным видео, а не с названием серии в Sonarr.
+The files in the release can have any names (`… - S01E04 [1080p].mkv`, `ReLIFE 04 [BDRip].mkv`): Barnaclarr ties tracks to the source video, not to the series title in Sonarr.
 
-### Замена на лучшую версию
+### Upgrade to a better version
 
-Когда Sonarr заменяет серию лучшим релизом (On File Upgrade), модуль подключает дорожки новой раздачи и убирает свои старые ссылки. Если в новой раздаче дорожек нет, старые остаются, а в логе появляется `Old sidecars retained`: дорожки от другого релиза могут быть рассинхронизированы, поэтому решение остаётся за тобой.
+When Sonarr replaces an episode with a better release (On File Upgrade), Barnaclarr adds the tracks of the new release and removes its old links. If the new release has no tracks, the old ones stay and the log says `Old sidecars retained`: tracks from another release may be out of sync, so the decision is yours.
 
-### Переименование
+### Rename
 
-Если Sonarr переименовал или переместил серию (On Rename), модуль переносит её дорожки и шрифты под новое имя. Раздача для этого уже не нужна.
+If Sonarr renames or moves an episode (On Rename), its tracks and fonts follow under the new name. The release is no longer needed for this.
 
-### Свои названия и языки
+### Your own titles and languages
 
-Для правил нужен `config.toml`. Создай папку `config` рядом с `state`, положи туда файл и раскомментируй в YAML строку с `/config`:
+Rules need a `config.toml`. Create a `config` folder next to `state`, put the file there and uncomment the `/config` line in the YAML:
 
 ```toml
-# Название группы, которое иначе получилось бы неудачным.
+# A group name that would otherwise turn out badly.
 [[rules]]
 pattern = '(?i)funi(mation)?'
 group = "Funimation"
 language = "en"
 
-# Папка без языковой метки, где лежит японская дорожка.
+# A folder without a language label that holds a Japanese track.
 [[rules]]
 pattern = '(?i)Audio 5\.1'
 language = "ja"
 ```
 
-`pattern` — регулярное выражение по пути внутри раздачи; более поздние правила важнее. Пример с комментариями — [config.example.toml](../deploy/config.example.toml).
+`pattern` is a regular expression for the path inside the release; later rules win. A commented example is [config.example.toml](../deploy/config.example.toml).
 
-### OVA и нестандартная нумерация
+### Updating Barnaclarr
 
-Если в логе `Unrecognized sidecar, add a mapping: <путь>`, модуль не смог понять, к какой серии относится файл (например, `Show - 13 OVA.ass`). Укажи это вручную в `config.toml`:
+1. Stop the app and copy the `state` folder.
+2. Set the new image tag in the app settings and start it. With the `dev` tag the setting stays the same but a fresh image must be downloaded: `pull_policy: always` or `sudo docker pull ghcr.io/dd/barnaclarr:dev` does that.
+3. Check the version in the shell of the container: `barnaclarr --version`.
+
+The journal format changed after 0.1.0. The database is converted automatically, but going back to 0.1.0 needs the copy of `state`.
+
+### OVAs and unusual numbering
+
+If the log says `Unrecognized sidecar, add a mapping: <path>`, Barnaclarr could not tell which episode the file belongs to (for example `Show - 13 OVA.ass`). Name it in `config.toml`:
 
 ```toml
 [mappings]
 "Release/Subs/Show - 13 OVA.ass" = [1234]
 ```
 
-Ключ — путь от папки категории загрузок, значение — ID эпизода в Sonarr (не номер серии). ID видно в Sonarr API: `/api/v3/episode?seriesId=<ID сериала>` с заголовком `X-Api-Key`.
+The key is the path from the download category folder. The value is the episode ID in Sonarr, not the episode number. The Sonarr API shows it at `/api/v3/episode?seriesId=<series ID>` with the `X-Api-Key` header.
 
-### Шрифты в Jellyfin
+### Fonts in Jellyfin
 
-Модуль собирает шрифты в `.barnaclarr-fonts`, но Jellyfin сам их не использует. Как подключить — в разделе [Jellyfin fonts](installation.md#jellyfin-fonts). Учти лимит 20 МБ для fallback-шрифтов в веб-клиенте: шрифты одной раздачи бывают больше.
+Barnaclarr collects fonts in `.barnaclarr-fonts`, but Jellyfin does not use them by itself. How to connect them is described under [Jellyfin fonts](installation.md#jellyfin-fonts) (in Russian). Mind the 20 MB limit for fallback fonts in the web client: the fonts of a single release can be larger.
 
 
-## Частые проблемы
+## Troubleshooting
 
-**Sonarr: `401 Unauthorized` при Test.** Модуль доступен, но заголовок не совпал. Проверь, что в Headers ключ `Authorization`, значение `Bearer <токен>` через один пробел, токен совпадает с `BARNACLARR_WEBHOOK_TOKEN`, а Username и Password пустые.
+**Sonarr: `401 Unauthorized` on Test.** Barnaclarr is reachable, but the header does not match. In Headers the key must be `Authorization` and the value `Bearer <token>` with one space. The token must equal `BARNACLARR_WEBHOOK_TOKEN`, and Username and Password must be empty.
 
-**Sonarr: не может подключиться при Test.** Адрес недоступен из контейнера Sonarr. Попробуй LAN IP NAS вместо `172.16.x.x` или наоборот; проверь, что порт 8787 опубликован в YAML.
+**Sonarr: cannot connect on Test.** The address is not reachable from the Sonarr container. Try the LAN IP of the NAS instead of `172.16.x.x`, or the other way round, and check that port 8787 is published in the YAML.
 
-**Приложение не стартует.** Открой логи: сообщение называет проблему, например `library_roots is required (BARNACLARR_LIBRARY_ROOTS or config.toml)` или `Webhook token must contain at least 32 characters`.
+**The app does not start.** Open the logs. The message names the problem, for example `library_roots is required (BARNACLARR_LIBRARY_ROOTS or config.toml)` or `Webhook token must contain at least 32 characters`.
 
-**`PermissionError` / `Permission denied`.** Файлы и папки модуля должны принадлежать UID 568. Если секреты или `config.toml` лежат в файлах, исправь владельца изнутри root-shell, чтобы раскрылась маска:
+**`PermissionError` / `Permission denied`.** The service's files and folders must belong to UID 568. If secrets or `config.toml` are kept in files, fix the owner from a root shell so that the wildcard expands:
 
 ```sh
 sudo sh -c 'chown 568:568 /mnt/tank/apps/barnaclarr/config/*'
 ```
 
-**Дорожки не появились, в логе `"dry_run": true`.** Включён тестовый режим, см. [Включение записи](#2-включение-записи).
+**No tracks appeared, and the log says `[dry-run]`.** Dry run is on, see [Turn writing on](#2-turn-writing-on).
 
-**Задача в `jobs` со статусом `failed`.** В поле `error` и в логе приложения (`[sonarr] job=… attempt=… failed: …`) записаны тип ошибки и её текст, например `UnsafePath: Outside allowed roots: /mnt/media/...`. Остальные дорожки того же события при этом создаются. Модуль повторяет задачу до 12 раз с растущей паузой, примерно 4 часа, после этого она остаётся `failed`. Частые причины:
+**A job in `jobs` has the status `failed`.** The `error` field and the app's log (`[sonarr] job=… attempt=… failed: …`) hold the kind of error and its text, for example `UnsafePath: Outside allowed roots: /mnt/media/...`. The other tracks of the same event are still created. A job is retried up to 12 times with growing pauses, for about 4 hours, and then stays `failed`. Common causes:
 
-| Ошибка | Что значит |
+| Error | Meaning |
 | --- | --- |
-| `FileExistsError` | на месте дорожки уже лежит чужой файл — чаще всего его создал Sonarr через Import Extra Files; убери расширения из списка и удали дубликат |
-| `PermissionError` | у UID 568 нет прав на запись в папку сериала или шрифтов |
-| `ValueError` (`Cross-filesystem hardlink forbidden`) или `OSError` (`EXDEV`) | загрузки и медиатека в разных datasets или подключены разными mount'ами, см. [storage.md](storage.md) |
-| `UnsafePath: Outside allowed roots` | раздача скачана в папку, которой нет в `BARNACLARR_DOWNLOAD_ROOTS` (другая категория торрент-клиента), или сериал лежит вне `BARNACLARR_LIBRARY_ROOTS` — добавь папку в нужную переменную |
-| `URLError` / `HTTPError` | модуль не достучался до Sonarr: проверь `BARNACLARR_SONARR_URL` и API-ключ |
+| `FileExistsError` | Another file already has the track's name, most often created by Sonarr through Import Extra Files. Remove the extensions from that list and delete the duplicate |
+| `PermissionError` | UID 568 may not write to the series or font folder |
+| `ValueError` (`Cross-filesystem hardlink forbidden`) or `OSError` (`EXDEV`) | Downloads and library are in different datasets or in separate mounts, see [storage.md](storage.md) (in Russian) |
+| `UnsafePath: Outside allowed roots` | The release is in a folder missing from `BARNACLARR_DOWNLOAD_ROOTS` (another category), or the series is outside `BARNACLARR_LIBRARY_ROOTS`. Add the folder to the right variable |
+| `URLError` / `HTTPError` | Sonarr did not answer: check `BARNACLARR_SONARR_URL` and the API key |
 
-После исправления верни задачу в очередь:
+Once it is fixed, queue the job again in the shell of the container:
 
 ```sh
-sudo docker exec $(sudo docker ps --format '{{.Names}}' | grep barnaclarr) barnaclarr retry <id>
+barnaclarr retry <id>
 ```
 
-Список упавших задач: `barnaclarr jobs --status failed`, вернуть их все: `barnaclarr retry --failed`.
+`barnaclarr jobs --status failed` lists the failed jobs, and `barnaclarr retry --failed` queues them all.
 
-**Уведомления в отчёте:**
+**Notices in the report:**
 
-| Уведомление | Что делать |
+| Notice | What to do |
 | --- | --- |
-| `Unrecognized sidecar, add a mapping` | файл не удалось связать с серией — добавь [mapping](#ova-и-нестандартная-нумерация) |
-| `Ambiguous video association` | в раздаче несколько видео подходят к одной дорожке — добавь mapping |
-| `Global font family/style conflict, local only` | в разных раздачах разные версии одного шрифта; новая версия лежит только в `fonts/` рядом с серией. Обычно ничего делать не нужно |
-| `Invalid font` | файл шрифта повреждён и пропущен |
-| `Unreadable font` | файл шрифта не удалось прочитать, чаще всего из-за прав; модуль попробует снова при следующем импорте |
-| `Video file is missing` | Sonarr или Radarr помнит видео, которого нет на диске; остальные видео переименованы. Обнови сериал или фильм в Sonarr/Radarr |
-| `Superseded by a newer track` | старая дорожка с тем же названием заменена новой версией |
-| `Old sidecars retained` | новый релиз сопоставился не полностью, старые дорожки оставлены — проверь вручную |
+| `Unrecognized sidecar, add a mapping` | The file could not be tied to an episode: add a [mapping](#ovas-and-unusual-numbering) |
+| `Ambiguous video association` | Several videos in the release fit one track: add a mapping |
+| `Global font family/style conflict, local only` | Releases carry different versions of one font; the new one is only in `fonts/` next to the episode. Usually nothing needs doing |
+| `Invalid font` | The font file is damaged and was skipped |
+| `Unreadable font` | The font file could not be read, mostly because of permissions; it is tried again on the next import |
+| `Video file is missing` | Sonarr or Radarr remembers a video that is not on disk; the others were renamed. Refresh the series or movie in Sonarr or Radarr |
+| `Superseded by a newer track` | An old track with the same title was replaced by a newer version |
+| `Old sidecars retained` | The new release was not fully matched, so the old tracks were kept: check them by hand |
 
-**Язык дорожки `und`.** В папках раздачи нет языковой метки, и не задан `BARNACLARR_DEFAULT_LANGUAGE`.
+**A track has the language `und`.** The folders of the release have no language label, and `BARNACLARR_DEFAULT_LANGUAGE` is not set.
 
-**Jellyfin не показывает дорожки.** Запусти сканирование библиотеки. Проверь, что имя дорожки начинается ровно с имени видео (`S01E01 - … .mkv` → `S01E01 - … .AniLibria.ru.mka`).
+**Jellyfin does not show the tracks.** Scan the library. Check that the track's name starts with exactly the video's name (`S01E01 - … .mkv` → `S01E01 - … .AniLibria.ru.mka`).
