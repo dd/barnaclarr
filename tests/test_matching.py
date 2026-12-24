@@ -151,3 +151,33 @@ def test_recap_number_is_not_its_neighbour():
     assert episode_ids("Show - 12.rus.ass", episodes) == {12}
     assert sequence_numbers(["Show 12", "Show 12.5", "Show 13"]) == {"Show 12": 12, "Show 13": 13}
     assert sequence_numbers(["Show 12.5", "Show 13.5"]) == {}
+
+
+@pytest.mark.parametrize(
+    "name,suffix",
+    [
+        ("rus_dub.ac3", ".ru.ac3"),
+        ("english 5.1.dts", ".en.dts"),
+        ("nemahov-ac3.dts", ".nemahov.und.dts"),
+        ("Rus Nemahov.ac3", ".Nemahov.ru.ac3"),
+        ("01_rus.ac3", ".ru.ac3"),
+        ("Akira (1988) Nemahov.ac3", ".Nemahov.und.ac3"),
+        ("Akira.1988.1080p.BluRay.x264.rus.srt", ".ru.srt"),
+        ("Akira.BDRip.1080p.srt", ".und.srt"),
+        ("Akira.eng.forced.srt", ".en.forced.srt"),
+        ("AniDub/Akira rus full.mka", ".AniDub.ru.mka"),
+        ("ENG Subs/Akira Commentary.ass", ".Commentary.en.ass"),
+    ],
+)
+def test_longer_track_names_next_to_a_movie(name, suffix):
+    track = describe(name, None, [], "und", movie="Akira.1988.1080p.RUS.JPN")
+    assert track.suffix(name.rsplit(".", 1)[1]) == suffix
+
+
+def test_movie_title_is_not_a_language():
+    """ "It" and "De" in a title are not Italian and German."""
+    assert (
+        describe("It.2017.srt", None, [], "und", movie="It.2017.1080p").suffix("srt") == ".und.srt"
+    )
+    # Without a movie an episode name is still not read as a label.
+    assert describe("Show 01 dub rus x.ass", None, [], "und").suffix("ass") == ".und.ass"

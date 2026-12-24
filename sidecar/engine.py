@@ -428,7 +428,13 @@ class Engine:
                             plan.note(f"Missing VobSub .idx pair: {relative}")
                             skipped = True
                             continue
-            track = describe(relative, extra, self.config.rules, self.config.default_language)
+            track = describe(
+                relative,
+                extra,
+                self.config.rules,
+                self.config.default_language,
+                (source_video or pool[0]).stem if movie and pool else None,
+            )
             tracks.append((path, relative, track))
         for path, suffix in self._names(tracks):
             dest = target.with_name(target.stem + suffix)

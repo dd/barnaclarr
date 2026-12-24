@@ -41,6 +41,11 @@ NOISE_WORDS = {
     "flac", "aac", "opus", "truehd", "atmos", "dd", "ddp", "mp3", "pcm", "lpcm", "stereo",
     "surround", "mono", "external", "ext", "track", "tracks",
 }  # fmt: skip
+# Release details in a filename say nothing about its track: "Movie.1080p.BluRay.rus.srt".
+RELEASE_WORD = re.compile(
+    r"\d{3,4}[pi]|[xh]26[45]|hevc|avc|av1|bluray|bdrip|bdremux|remux|brrip|web|webrip|webdl|dl"
+    r"|dvdrip|dvd|bd|hdtv|uhd|4k|hdr|hdr10|\d+bit|repack|proper"
+)
 # Folders whose content belongs to bonus material, never to regular episodes.
 EXTRA_WORDS = {
     "extra", "extras", "bonus", "bonuses", "special", "specials", "sp", "sps", "omake", "omakes",
@@ -238,11 +243,30 @@ def _describe(text: str, info: dict) -> list[str]:
     return [group] if WORD.search(group) else []
 
 
+def _own_words(stem: str, movie: str) -> str:
+    """The part of a track name that is not the movie's title or release details."""
+    title = [w.casefold() for w in WORD.findall(movie)]
+    words = list(WORD.finditer(stem))
+    start = 0
+    while start < min(len(words), len(title)) and words[start][0].casefold() == title[start]:
+        start += 1
+    text = stem[words[start].start() :] if start < len(words) else ""
+
+    def keep(match):
+        folded = match[0].casefold()
+        known = folded in title or RELEASE_WORD.fullmatch(folded)
+        # A format word is dropped by _describe together with its separators.
+        return "track" if known and not _roles(folded) else match[0]
+
+    return WORD.sub(keep, text)
+
+
 def describe(
     relative: str,
     extra: str | None,
     rules: list[dict],
     default_language: str = "und",
+    movie: str | None = None,
 ) -> Track:
     """Derive language, Jellyfin title and flags from the folders around a sidecar.
 
@@ -250,7 +274,9 @@ def describe(
     folders win the language. `extra` is the filename part after the source video
     stem ("AniStar", "Reanimedia_full"); without an exact stem match only bracketed
     or trailing dotted language/flag tags of the filename are trusted, unless the
-    whole name is one word ("english.dts" -> en, "nemahov.dts" -> nemahov).
+    whole name is one word ("english.dts" -> en, "nemahov.dts" -> nemahov). `movie`
+    is the video stem of a movie release: there a longer name labels the track too,
+    apart from the movie's own title ("rus_dub.ac3" -> ru, "Akira Nemahov.ac3").
 
     The title uses one group name, never a merge of several: the filename part
     labels this very file ("…RikuSempai.rus.ass" in folder "RS"), otherwise the
@@ -264,16 +290,17 @@ def describe(
     file_groups: list[str] = []
     if extra is not None:
         file_groups = _describe(extra, info)
-    elif re.fullmatch(r"[^\W\d_]+", path.stem):
+    one_word = re.fullmatch(r"[^\W\d_]+", path.stem)
+    if extra is None and (one_word or movie is not None):
         # A one-word name labels the track when folders say nothing: "english.dts",
         # "nemahov.dts" next to the movie. "AniDub/Akira.mka" keeps the folder name.
         named: dict = {}
-        word = _describe(path.stem, named)
+        word = _describe(path.stem if one_word else _own_words(path.stem, movie), named)
         for key, value in named.items():
             info.setdefault(key, value)
         if not folder_groups:
             file_groups = word
-    else:
+    if extra is None and not one_word:
         tags = re.findall(r"\[([^]]*)\]|\(([^)]*)\)", path.stem)
         tags = [a or b for a, b in tags]
         tags += reversed(list(_trailing_tags(path.stem)))
