@@ -8,6 +8,8 @@ import json
 import logging
 import os
 from pathlib import Path
+import sys
+from urllib.request import urlopen
 
 from .config import Config
 from .engine import Engine, event_app, event_subject
@@ -46,6 +48,15 @@ def list_jobs(state: State, limit: int = 100, statuses=(), app: str | None = Non
     return jobs
 
 
+def check_health(port: int) -> int:
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/health", timeout=3):
+            return 0
+    except OSError as exc:
+        print(f"unhealthy: {exc}")
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="Barnaclarr")
     parser.add_argument(
@@ -56,6 +67,7 @@ def main():
     parser.add_argument("--version", action="version", version=installed_version())
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve")
+    sub.add_parser("health", help="Exit 0 if the running server is healthy (Docker healthcheck)")
     event = sub.add_parser("event")
     event.add_argument("payload", type=Path)
     event.add_argument(
@@ -80,11 +92,13 @@ def main():
     if args.command == "retry" and not (args.ids or args.failed or args.dry_run):
         parser.error("retry needs job ids, --failed or --dry-run")
     # DEBUG adds the full JSON report of every job after its summary.
-    level = os.environ.get("BARNACLARR_LOG_LEVEL", "INFO").upper()
+    level = (os.environ.get("BARNACLARR_LOG_LEVEL") or "INFO").upper()
     if level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
         parser.error("BARNACLARR_LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s")
     config = Config.load(args.config)
+    if args.command == "health":
+        sys.exit(check_health(config.port))
     if args.command == "event" and not args.apply:
         config.dry_run = True
     config.database.parent.mkdir(parents=True, exist_ok=True)

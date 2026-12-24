@@ -286,3 +286,39 @@ def test_corrupt_queued_payload_fails_only_its_job(tmp_path):
     _work(config, stop, Health())
     assert "JSONDecodeError" in state.db.execute("SELECT error FROM jobs").fetchone()[0]
     state.close()
+
+
+def test_health_command_uses_configured_port(tmp_path, monkeypatch, capsys):
+    """`barnaclarr health` asks the port the server listens on and fails on 503."""
+    from http.server import HTTPServer
+    import sys
+    import threading
+
+    from sidecar.__main__ import main
+    from sidecar.server import Health
+
+    config, _ = request(tmp_path, {"eventType": "Test"})
+    health = Health()
+    server = HTTPServer(("127.0.0.1", 0), handler_class(config, health))
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    for name, value in {
+        "DOWNLOAD_ROOTS": tmp_path / "downloads",
+        "LIBRARY_ROOTS": tmp_path / "library",
+        "FONT_ROOT": tmp_path / "fonts",
+        "SONARR_URL": "http://sonarr:8989",
+        "PORT": server.server_port,
+        "LOG_LEVEL": "",  # Compose passes unset variables as empty.
+    }.items():
+        monkeypatch.setenv("BARNACLARR_" + name, str(value))
+    monkeypatch.setattr(sys, "argv", ["barnaclarr", "health"])
+    try:
+        with pytest.raises(SystemExit) as healthy:
+            main()
+        health.ok = False
+        with pytest.raises(SystemExit) as failing:
+            main()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (healthy.value.code, failing.value.code) == (0, 1)
+    assert "503" in capsys.readouterr().out

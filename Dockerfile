@@ -8,6 +8,7 @@ COPY sidecar ./sidecar
 RUN pip install .
 USER 568:568
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3)"]
+# Reads the same configuration as the server, so a changed port is followed.
+HEALTHCHECK --interval=30s --timeout=5s --retries=3 CMD ["barnaclarr", "health"]
 ENTRYPOINT ["barnaclarr"]
 CMD ["serve"]
