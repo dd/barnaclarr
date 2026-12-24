@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "barnaclarr"
-version = "0.1.0"
+version = "0.2.0"
 description = "Hardlinks extra audio, subtitles and fonts from releases next to Sonarr and Radarr imports"
 requires-python = ">=3.12"
 dependencies = ["fonttools==4.60.1"]

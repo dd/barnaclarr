@@ -8,7 +8,7 @@
 #   .../config         optional: config.toml with rules and mappings only
 services:
   barnaclarr:
-    image: ghcr.io/dd/barnaclarr:0.1.0
+    image: ghcr.io/dd/barnaclarr:0.2.0
     user: "568:568"
     restart: unless-stopped
     # Lets the current job finish when the container stops.
