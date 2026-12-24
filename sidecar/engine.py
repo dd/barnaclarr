@@ -1,6 +1,7 @@
 """Plan and reconcile sidecars using current Sonarr episode/file metadata."""
 
 from dataclasses import asdict, dataclass, field
+import functools
 import hashlib
 import json
 import logging
@@ -25,6 +26,8 @@ from .matching import (
 from .state import State
 
 LOG = logging.getLogger(__name__)
+# Trouble with one file. Anything else, e.g. a database error, stops the whole job.
+FILE_ERRORS = (OSError, ValueError)
 FONT_LIMIT = 64 * 1024 * 1024
 AMBIGUOUS = object()
 
@@ -51,10 +54,20 @@ class Plan:
     videos: list[str] = field(default_factory=list)
     extras: int = 0
     origins: dict[str, str] = field(default_factory=dict)
+    # Problems with single tracks: the rest of the event is applied, then the job
+    # fails with the first of them. Owners with one keep their old tracks.
+    errors: list[Exception] = field(default_factory=list)
+    failed_owners: set[str] = field(default_factory=set)
 
     def note(self, message: str):
         if message not in self.notices:
             self.notices.append(message)
+
+    def fail(self, exc: Exception, owner: str | None = None):
+        self.errors.append(exc)
+        self.note(f"{type(exc).__name__}: {exc}")
+        if owner is not None:
+            self.failed_owners.add(owner)
 
     def report(self) -> dict:
         return {
@@ -91,6 +104,16 @@ class Import:
     target: Path
     source: str | None
     ids: set[int]
+
+
+class Batch:
+    """What the files of one event share: scanned releases, history, known fonts."""
+
+    def __init__(self, load_history):
+        self.releases: dict[Path, Release] = {}
+        self.font_targets: set[tuple] = set()
+        self.font_faces: dict | None = None
+        self.history = functools.cache(load_history)
 
 
 def owner_key(series_id: int, ids: set[int]) -> str:
@@ -262,12 +285,15 @@ class Engine:
             if file_id not in files:
                 plan.note(f"Obsolete import, episode file {file_id} no longer exists")
                 continue
-            ids = {e["id"] for e in episodes if e.get("episodeFileId") == file_id}
-            if not ids:
-                raise ValueError("Sonarr has not associated the imported file with episodes")
-            target = confined(Path(files[file_id]["path"]), [series_path], exists=True)
-            source = imported.get("sourcePath") or payload.get("sourcePath")
-            items.append(Import(file_id, owner_key(series_id, ids), target, source, ids))
+            try:
+                ids = {e["id"] for e in episodes if e.get("episodeFileId") == file_id}
+                if not ids:
+                    raise ValueError("Sonarr has not associated the imported file with episodes")
+                target = confined(Path(files[file_id]["path"]), [series_path], exists=True)
+                source = imported.get("sourcePath") or payload.get("sourcePath")
+                items.append(Import(file_id, owner_key(series_id, ids), target, source, ids))
+            except FILE_ERRORS as exc:
+                plan.fail(exc)
         history = lambda: self._history(  # noqa: E731
             plan, self.sonarr, "Sonarr", "history/series", seriesId=series_id
         )
@@ -279,134 +305,138 @@ class Engine:
         Episodes match tracks by stem, sibling numbering or Sonarr numbering; a movie
         release with a single regular video gives every track to that video.
         """
-        releases: dict[Path, Release] = {}
-        font_targets = set()
-        font_faces = None
-        history = None
+        batch = Batch(load_history)
         for item in items:
-            file_id, owner, target, ids = item.file_id, item.owner, item.target, item.ids
-            if not item.source:
-                raise ValueError("No sourcePath; use On Import, or replay with explicit sourcePath")
-            source = confined(Path(item.source), self.config.download_roots, exists=True)
-            root = self.config.release_root(source)
-            if root is None:
-                # A single-file torrent: the video alone, nothing to link.
-                plan.releases.append(source.name)
-                plan.videos.append(target.name)
-                if self.state.links(owner):
-                    plan.note(f"Old sidecars retained for {owner}; review unmatched files")
-                continue
-            if root not in releases:
-                releases[root] = self._scan(plan, root)
-                plan.releases.append(root.name)
-                plan.extras += len(releases[root].sidecars) + len(releases[root].fonts)
-            release = releases[root]
+            try:
+                self._import_item(plan, item, episodes, batch, movie)
+            except FILE_ERRORS as exc:
+                plan.fail(exc, item.owner)
+
+    def _import_item(self, plan, item: "Import", episodes, batch: "Batch", movie: bool):
+        file_id, owner, target, ids = item.file_id, item.owner, item.target, item.ids
+        if not item.source:
+            raise ValueError("No sourcePath; use On Import, or replay with explicit sourcePath")
+        source = confined(Path(item.source), self.config.download_roots, exists=True)
+        root = self.config.release_root(source)
+        if root is None:
+            # A single-file torrent: the video alone, nothing to link.
+            plan.releases.append(source.name)
             plan.videos.append(target.name)
-            if source.is_file():
-                source_video = source
+            if self.state.links(owner):
+                plan.note(f"Old sidecars retained for {owner}; review unmatched files")
+            return
+        if root not in batch.releases:
+            batch.releases[root] = self._scan(plan, root)
+            plan.releases.append(root.name)
+            plan.extras += len(batch.releases[root].sidecars) + len(batch.releases[root].fonts)
+        release = batch.releases[root]
+        plan.videos.append(target.name)
+        if source.is_file():
+            source_video = source
+        else:
+            # Directory imports: import history names the original file, otherwise
+            # the release's only regular video for this movie or these episodes.
+            history = batch.history()
+            dropped = history.get(file_id) or history.get(str(target))
+            same = [
+                v
+                for v in release.videos
+                if release.zone(v) is None and (movie or episode_ids(v.name, episodes) == ids)
+            ]
+            if dropped is not None and dropped in release.videos:
+                source_video = dropped
             else:
-                # Directory imports: import history names the original file, otherwise
-                # the release's only regular video for this movie or these episodes.
-                if history is None:
-                    history = load_history()
-                dropped = history.get(file_id) or history.get(str(target))
-                same = [
-                    v
-                    for v in release.videos
-                    if release.zone(v) is None and (movie or episode_ids(v.name, episodes) == ids)
-                ]
-                if dropped is not None and dropped in release.videos:
-                    source_video = dropped
-                else:
-                    source_video = same[0] if len(same) == 1 else None
-            zone = release.zone(source_video or source / "_")
-            pool, assigned = self._assignments(release, zone)
-            same_episode = (
-                [] if movie else [v for v in pool if episode_ids(v.name, episodes) == ids]
-            )
-            tracks = []
-            skipped = False
-            for path in release.sidecars:
-                if release.zone(path) != zone:
+                source_video = same[0] if len(same) == 1 else None
+        zone = release.zone(source_video or source / "_")
+        pool, assigned = self._assignments(release, zone)
+        same_episode = [] if movie else [v for v in pool if episode_ids(v.name, episodes) == ids]
+        tracks = []
+        skipped = False
+        for path in release.sidecars:
+            if release.zone(path) != zone:
+                continue
+            ext = path.suffix.lower()
+            relative = path.relative_to(root).as_posix()
+            # Mappings use category-relative paths, unique across releases.
+            mapping_key = path.relative_to(
+                next(r for r in self.config.download_roots if path.is_relative_to(r))
+            ).as_posix()
+            owner_video, extra = assigned[path]
+            if mapping_key in self.config.mappings:
+                if set(self.config.mappings[mapping_key]) != ids:
                     continue
-                ext = path.suffix.lower()
-                relative = path.relative_to(root).as_posix()
-                # Mappings use category-relative paths, unique across releases.
-                mapping_key = path.relative_to(
-                    next(r for r in self.config.download_roots if path.is_relative_to(r))
-                ).as_posix()
-                owner_video, extra = assigned[path]
-                if mapping_key in self.config.mappings:
-                    if set(self.config.mappings[mapping_key]) != ids:
+            elif owner_video is AMBIGUOUS:
+                plan.note(f"Ambiguous video association: {relative}")
+                skipped = True
+                continue
+            elif owner_video is not None:
+                if source_video is not None:
+                    if owner_video != source_video:
                         continue
-                elif owner_video is AMBIGUOUS:
+                elif movie or episode_ids(owner_video.name, episodes) != ids:
+                    continue
+            elif movie:
+                # A movie release with one regular video: every track is for it,
+                # whatever its name ("Movie.rus.srt" next to "Movie.2019.1080p.mkv").
+                if len(pool) != 1 or source_video not in (None, pool[0]):
+                    plan.note(f"Unrecognized sidecar, add a mapping: {relative}")
+                    skipped = True
+                    continue
+            else:
+                sidecar_ids = episode_ids(path.name, episodes)
+                if not sidecar_ids:
+                    plan.note(f"Unrecognized sidecar, add a mapping: {relative}")
+                    skipped = True
+                    continue
+                if sidecar_ids != ids:
+                    continue
+                if len(same_episode) > 1:
                     plan.note(f"Ambiguous video association: {relative}")
                     skipped = True
                     continue
-                elif owner_video is not None:
-                    if source_video is not None:
-                        if owner_video != source_video:
+            if ext in {".idx", ".sub"}:
+                pair = path.with_suffix(".sub" if ext == ".idx" else ".idx")
+                pair = next(
+                    (
+                        p
+                        for p in release.sidecars
+                        if p.parent == path.parent
+                        and p.stem == path.stem
+                        and p.suffix.lower() == pair.suffix
+                    ),
+                    None,
+                )
+                if ext == ".idx" and pair is None:
+                    plan.note(f"Missing VobSub .sub pair: {relative}")
+                    skipped = True
+                    continue
+                if ext == ".sub" and pair is None:
+                    with path.open("rb") as stream:
+                        if stream.read(4) == b"\x00\x00\x01\xba":
+                            plan.note(f"Missing VobSub .idx pair: {relative}")
+                            skipped = True
                             continue
-                    elif movie or episode_ids(owner_video.name, episodes) != ids:
-                        continue
-                elif movie:
-                    # A movie release with one regular video: every track is for it,
-                    # whatever its name ("Movie.rus.srt" next to "Movie.2019.1080p.mkv").
-                    if len(pool) != 1 or source_video not in (None, pool[0]):
-                        plan.note(f"Unrecognized sidecar, add a mapping: {relative}")
-                        skipped = True
-                        continue
-                else:
-                    sidecar_ids = episode_ids(path.name, episodes)
-                    if not sidecar_ids:
-                        plan.note(f"Unrecognized sidecar, add a mapping: {relative}")
-                        skipped = True
-                        continue
-                    if sidecar_ids != ids:
-                        continue
-                    if len(same_episode) > 1:
-                        plan.note(f"Ambiguous video association: {relative}")
-                        skipped = True
-                        continue
-                if ext in {".idx", ".sub"}:
-                    pair = path.with_suffix(".sub" if ext == ".idx" else ".idx")
-                    pair = next(
-                        (
-                            p
-                            for p in release.sidecars
-                            if p.parent == path.parent
-                            and p.stem == path.stem
-                            and p.suffix.lower() == pair.suffix
-                        ),
-                        None,
-                    )
-                    if ext == ".idx" and pair is None:
-                        plan.note(f"Missing VobSub .sub pair: {relative}")
-                        skipped = True
-                        continue
-                    if ext == ".sub" and pair is None:
-                        with path.open("rb") as stream:
-                            if stream.read(4) == b"\x00\x00\x01\xba":
-                                plan.note(f"Missing VobSub .idx pair: {relative}")
-                                skipped = True
-                                continue
-                track = describe(relative, extra, self.config.rules, self.config.default_language)
-                tracks.append((path, relative, track))
-            for path, suffix in self._names(tracks):
-                dest = target.with_name(target.stem + suffix)
+            track = describe(relative, extra, self.config.rules, self.config.default_language)
+            tracks.append((path, relative, track))
+        for path, suffix in self._names(tracks):
+            dest = target.with_name(target.stem + suffix)
+            try:
                 self._add(plan, path, dest, owner, suffix, "sidecar")
-                plan.origins[str(dest)] = path.relative_to(root).as_posix()
-            # Retire only after a replacement set is planned. Unmatched files are
-            # expected in batches, so preserve old links on upgrades with notices.
-            if tracks and not skipped:
-                plan.retire_owners.add(owner)
-            elif self.state.links(owner):
-                plan.note(f"Old sidecars retained for {owner}; review unmatched files")
-            if (root, zone, target.parent) not in font_targets:
-                font_targets.add((root, zone, target.parent))
-                if font_faces is None:
-                    font_faces = self._global_faces(plan)
-                self._fonts(plan, release, zone, target, owner, font_faces)
+            except FILE_ERRORS as exc:
+                plan.fail(exc, owner)
+                continue
+            plan.origins[str(dest)] = path.relative_to(root).as_posix()
+        # Retire only after a replacement set is planned. Unmatched files are
+        # expected in batches, so preserve old links on upgrades with notices.
+        if tracks and not skipped:
+            plan.retire_owners.add(owner)
+        elif self.state.links(owner):
+            plan.note(f"Old sidecars retained for {owner}; review unmatched files")
+        if (root, zone, target.parent) not in batch.font_targets:
+            batch.font_targets.add((root, zone, target.parent))
+            if batch.font_faces is None:
+                batch.font_faces = self._global_faces(plan)
+            self._fonts(plan, release, zone, target, owner, batch.font_faces)
 
     @staticmethod
     def _names(tracks: list) -> list[tuple[Path, str]]:
@@ -452,7 +482,10 @@ class Engine:
                     font_faces[face] = digest
             for dest in destinations:
                 font_owner = "fonts" if dest.parent == self.config.font_root else owner
-                self._add(plan, path, dest, font_owner, filename, "font")
+                try:
+                    self._add(plan, path, dest, font_owner, filename, "font")
+                except FILE_ERRORS as exc:
+                    plan.fail(exc)
 
     def plan(self, payload: dict) -> Plan:
         plan = Plan()
@@ -467,11 +500,14 @@ class Engine:
         else:
             self._plan_series(plan, payload, event)
         # Preflight duplicate destinations before any filesystem mutation.
-        destinations = {}
+        destinations, unique = {}, []
         for action in plan.actions:
             previous = destinations.setdefault(action.destination, action.signature)
-            if previous != action.signature:
-                raise FileExistsError(f"Two sources target {action.destination}")
+            if previous == action.signature:
+                unique.append(action)
+            else:
+                plan.fail(FileExistsError(f"Two sources target {action.destination}"), action.owner)
+        plan.actions = unique
         return plan
 
     def _plan_series(self, plan: Plan, payload: dict, event: str):
@@ -489,9 +525,8 @@ class Engine:
         for file_id, video in files.items():
             ids = {e["id"] for e in episodes if e.get("episodeFileId") == file_id}
             if ids:
-                target = confined(Path(video["path"]), [series_path], exists=True)
-                moves.append((owner_key(series_id, ids), target))
-        self._rename(plan, moves)
+                moves.append((owner_key(series_id, ids), Path(video["path"])))
+        self._rename(plan, moves, series_path)
 
     def _plan_movie(self, plan: Plan, payload: dict, event: str):
         if self.radarr is None:
@@ -502,8 +537,7 @@ class Engine:
         files = {f["id"]: f for f in self.radarr.get("moviefile", movieId=movie_id)}
         owner = f"movie:{movie_id}"
         if event == "Rename":
-            targets = [confined(Path(f["path"]), [movie_path], exists=True) for f in files.values()]
-            self._rename(plan, [(owner, target) for target in targets])
+            self._rename(plan, [(owner, Path(f["path"])) for f in files.values()], movie_path)
             return
         items = []
         for imported in payload.get("movieFiles") or [payload["movieFile"]]:
@@ -511,48 +545,70 @@ class Engine:
             if file_id not in files:
                 plan.note(f"Obsolete import, movie file {file_id} no longer exists")
                 continue
-            target = confined(Path(files[file_id]["path"]), [movie_path], exists=True)
-            source = imported.get("sourcePath") or payload.get("sourcePath")
-            items.append(Import(file_id, owner, target, source, {movie_id}))
+            try:
+                target = confined(Path(files[file_id]["path"]), [movie_path], exists=True)
+                source = imported.get("sourcePath") or payload.get("sourcePath")
+                items.append(Import(file_id, owner, target, source, {movie_id}))
+            except FILE_ERRORS as exc:
+                plan.fail(exc, owner)
         history = lambda: self._history(  # noqa: E731
             plan, self.radarr, "Radarr", "history/movie", movieId=movie_id
         )
         self._import(plan, items, [], history, movie=True)
 
-    def _rename(self, plan: Plan, moves: list[tuple[str, Path]]):
+    def _rename(self, plan: Plan, moves: list[tuple[str, Path]], folder: Path):
         """Relink managed tracks of each owner next to its current video name."""
         for owner, target in moves:
+            try:
+                confined(target, [folder], exists=True)
+            except FileNotFoundError:
+                # Deleted on disk, but not yet rescanned: the other videos still move.
+                plan.note(f"Video file is missing: {target}")
+                continue
+            except FILE_ERRORS as exc:
+                plan.fail(exc, owner)
+                continue
             taken = set()
             # Newest first: a partly matched upgrade keeps old tracks, and one with
             # the same name is superseded by the new version (then retired as unwanted).
             for row in reversed(self.state.links(owner)):
-                old = confined(Path(row["destination"]), self.config.library_roots)
-                if not old.exists() or signature(old) != row["signature"]:
-                    plan.note(f"Managed file missing or changed: {old}")
-                    continue
-                if row["kind"] == "font":
-                    self._add(
-                        plan, old, target.parent / "fonts" / old.name, owner, row["suffix"], "font"
-                    )
-                    continue
-                if target.name not in plan.videos:
-                    plan.videos.append(target.name)
-                if row["suffix"] in taken:
-                    plan.note(f"Superseded by a newer track: {old.name}")
-                    continue
-                taken.add(row["suffix"])
-                plan.origins[str(target.with_name(target.stem + row["suffix"]))] = old.name
-                self._add(
-                    plan,
-                    old,
-                    target.with_name(target.stem + row["suffix"]),
-                    owner,
-                    row["suffix"],
-                    "sidecar",
-                )
-                plan.retire_owners.add(owner)
+                try:
+                    self._rename_track(plan, owner, target, row, taken)
+                except FILE_ERRORS as exc:
+                    plan.fail(exc, owner)
+
+    def _rename_track(self, plan: Plan, owner: str, target: Path, row: dict, taken: set[str]):
+        old = confined(Path(row["destination"]), self.config.library_roots)
+        if not old.exists() or signature(old) != row["signature"]:
+            plan.note(f"Managed file missing or changed: {old}")
+            return
+        if row["kind"] == "font":
+            self._add(plan, old, target.parent / "fonts" / old.name, owner, row["suffix"], "font")
+            return
+        if target.name not in plan.videos:
+            plan.videos.append(target.name)
+        if row["suffix"] in taken:
+            plan.note(f"Superseded by a newer track: {old.name}")
+            return
+        taken.add(row["suffix"])
+        plan.origins[str(target.with_name(target.stem + row["suffix"]))] = old.name
+        self._add(
+            plan,
+            old,
+            target.with_name(target.stem + row["suffix"]),
+            owner,
+            row["suffix"],
+            "sidecar",
+        )
+        plan.retire_owners.add(owner)
 
     def apply(self, plan: Plan) -> dict:
+        report = self._apply(plan)
+        if plan.errors:
+            raise plan.errors[0]
+        return report
+
+    def _apply(self, plan: Plan) -> dict:
         report = plan.report()
         report["dry_run"] = self.config.dry_run
         report.update(linked=[], unchanged=0, removed=[])
@@ -560,66 +616,23 @@ class Engine:
             return report
         wanted = {a.destination for a in plan.actions}
         for action in plan.actions:
-            source, dest = Path(action.source), Path(action.destination)
-            confined(source, self.config.download_roots + self.config.library_roots)
-            confined(dest, self.config.library_roots + [self.config.font_root])
-            if signature(source) != action.signature:
-                raise ValueError(f"Source changed: {source}")
-            row = self._managed(dest)
-            if action.replaces and row and row["signature"] == action.replaces:
-                if not remove_owned(dest, action.replaces):
-                    raise FileExistsError(f"Conflict: {dest}")
-                self.state.db.execute("DELETE FROM links WHERE destination=?", (str(dest),))
-                self.state.db.commit()
-            elif row and not dest.exists() and row["owner"] == action.owner:
-                # Interrupted replacement: our old link is gone, its journal row is stale.
-                if row["signature"] != action.signature:
-                    self.state.db.execute("DELETE FROM links WHERE destination=?", (str(dest),))
-                    self.state.db.commit()
-            if dest.exists():
-                if signature(dest) != action.signature:
-                    raise FileExistsError(f"Conflict: {dest}")
-                # Existing links not in our journal are not claimed or removed.
-                self.state.db.execute(
-                    "UPDATE links SET status='linked' WHERE destination=? AND signature=?",
-                    (str(dest), action.signature),
-                )
-                self.state.db.commit()
-                report["unchanged"] += 1
-                continue
-            row = self.state.db.execute(
-                "SELECT * FROM links WHERE destination=?", (str(dest),)
-            ).fetchone()
-            if row and row["signature"] != action.signature:
-                raise FileExistsError(f"Conflicting ownership journal: {dest}")
-            self.state.db.execute(
-                "INSERT OR IGNORE INTO links VALUES (?,?,?,?,?,?,?)",
-                (
-                    str(dest),
-                    str(source),
-                    action.owner,
-                    action.suffix,
-                    action.kind,
-                    action.signature,
-                    "pending",
-                ),
-            )
-            self.state.db.commit()
-            link(source, dest, action.signature)
-            self.state.db.execute(
-                "UPDATE links SET status='linked' WHERE destination=?", (str(dest),)
-            )
-            self.state.db.commit()
-            report["linked"].append(action.destination)
-        for owner in plan.retire_owners:
+            try:
+                self._link(action, report)
+            except FILE_ERRORS as exc:
+                plan.fail(exc, action.owner if action.kind == "sidecar" else None)
+        for owner in plan.retire_owners - plan.failed_owners:
             for row in self.state.links(owner):
                 if row["kind"] != "sidecar" or row["destination"] in wanted:
                     continue
-                old = confined(Path(row["destination"]), self.config.library_roots)
+                old = Path(row["destination"])
                 try:
+                    confined(old, self.config.library_roots)
                     removed = remove_owned(old, row["signature"])
                 except FileNotFoundError:
                     removed = True
+                except FILE_ERRORS as exc:
+                    plan.fail(exc)
+                    continue
                 if removed:
                     self.state.db.execute("DELETE FROM links WHERE destination=?", (str(old),))
                     self.state.db.commit()
@@ -628,11 +641,66 @@ class Engine:
                     report["notices"].append(f"Preserved modified destination: {old}")
         return report
 
+    def _link(self, action: Action, report: dict):
+        source, dest = Path(action.source), Path(action.destination)
+        confined(source, self.config.download_roots + self.config.library_roots)
+        confined(dest, self.config.library_roots + [self.config.font_root])
+        if signature(source) != action.signature:
+            raise ValueError(f"Source changed: {source}")
+        row = self._managed(dest)
+        if action.replaces and row and row["signature"] == action.replaces:
+            if not remove_owned(dest, action.replaces):
+                raise FileExistsError(f"Conflict: {dest}")
+            self.state.db.execute("DELETE FROM links WHERE destination=?", (str(dest),))
+            self.state.db.commit()
+        elif row and not dest.exists() and row["owner"] == action.owner:
+            # Interrupted replacement: our old link is gone, its journal row is stale.
+            if row["signature"] != action.signature:
+                self.state.db.execute("DELETE FROM links WHERE destination=?", (str(dest),))
+                self.state.db.commit()
+        if dest.exists():
+            if signature(dest) != action.signature:
+                raise FileExistsError(f"Conflict: {dest}")
+            # Existing links not in our journal are not claimed or removed.
+            self.state.db.execute(
+                "UPDATE links SET status='linked' WHERE destination=? AND signature=?",
+                (str(dest), action.signature),
+            )
+            self.state.db.commit()
+            report["unchanged"] += 1
+            return
+        row = self.state.db.execute(
+            "SELECT * FROM links WHERE destination=?", (str(dest),)
+        ).fetchone()
+        if row and row["signature"] != action.signature:
+            raise FileExistsError(f"Conflicting ownership journal: {dest}")
+        self.state.db.execute(
+            "INSERT OR IGNORE INTO links VALUES (?,?,?,?,?,?,?)",
+            (
+                str(dest),
+                str(source),
+                action.owner,
+                action.suffix,
+                action.kind,
+                action.signature,
+                "pending",
+            ),
+        )
+        self.state.db.commit()
+        link(source, dest, action.signature)
+        self.state.db.execute("UPDATE links SET status='linked' WHERE destination=?", (str(dest),))
+        self.state.db.commit()
+        report["linked"].append(action.destination)
+
     def process(self, payload: dict, label: str = "event") -> dict:
-        result = self.apply(self.plan(payload))
+        plan = self.plan(payload)
+        result = self._apply(plan)
         for line in summarize(payload, result, label):
             LOG.info(line)
         LOG.debug("%s report %s", label, json.dumps(result, ensure_ascii=False))
+        if plan.errors:
+            # Retried as a whole: tracks already in place are recognized.
+            raise plan.errors[0]
         return result
 
 

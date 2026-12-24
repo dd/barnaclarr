@@ -455,3 +455,113 @@ def test_rename_after_partly_matched_upgrade(tmp_path):
     assert [p.name for p in output] == ["Final.ru.ass"]
     assert output[0].read_bytes() == b"new release"
     assert len(engine.state.links("1:10")) == 1
+
+
+def test_one_conflict_does_not_stop_other_tracks(tmp_path):
+    """The free track is linked; the job still fails, and old tracks stay."""
+    engine, event, subtitle, api = setup(tmp_path)
+    other = subtitle.parent.parent / "Group"
+    other.mkdir()
+    (other / subtitle.name).write_bytes(b"other")
+    taken = api.library / f"{api.video.stem}.Group.ru.ass"
+    taken.write_bytes(b"user subtitle")
+    with pytest.raises(FileExistsError, match="Destination conflict"):
+        engine.process(event)
+    assert taken.read_bytes() == b"user subtitle"
+    assert signature(api.library / f"{api.video.stem}.ru.ass") == signature(subtitle)
+    taken.unlink()
+    engine.process(event)
+    assert taken.read_bytes() == b"other"
+
+
+def test_failed_link_keeps_old_tracks_and_links_the_rest(tmp_path):
+    """A filesystem error on one track neither stops the others nor retires old ones."""
+    from sidecar import engine as module
+
+    engine, event, subtitle, api = setup(tmp_path)
+    engine.process(event)
+    old = next(api.library.glob("*.ass"))
+    for group in ("A", "B"):
+        (subtitle.parent.parent / group).mkdir()
+        (subtitle.parent.parent / group / subtitle.name).write_bytes(group.encode())
+    subtitle.unlink()
+    link = module.link
+
+    def flaky(source, destination, expected):
+        if ".A." in destination.name:
+            raise PermissionError("denied")
+        link(source, destination, expected)
+
+    with patch.object(module, "link", flaky), pytest.raises(PermissionError):
+        engine.process(event)
+    assert old.exists() and (api.library / f"{api.video.stem}.B.ru.ass").exists()
+    engine.process(event)
+    assert not old.exists() and (api.library / f"{api.video.stem}.A.ru.ass").exists()
+
+
+class TwoEpisodes:
+    """Sonarr with two episode files whose names the test can change."""
+
+    def __init__(self, library, videos):
+        self.library, self.videos = library, videos
+
+    def get(self, route, **params):
+        if route == "series/1":
+            return {"path": str(self.library)}
+        if route == "episode":
+            return [
+                dict(id=9 + n, seasonNumber=1, episodeNumber=n, episodeFileId=19 + n)
+                for n in (1, 2)
+            ]
+        return [{"id": 20 + i, "path": str(v)} for i, v in enumerate(self.videos)]
+
+
+def two_episodes(tmp_path):
+    engine, event, subtitle, api = setup(tmp_path)
+    subtitle.with_name("Show - 02.ass").write_bytes(b"second")
+    source = Path(event["episodeFile"]["sourcePath"])
+    second = source.with_name("Show - 02.mkv")
+    second.write_bytes(b"second video")
+    videos = [api.video.rename(api.library / "E01.mkv"), api.library / "E02.mkv"]
+    videos[1].write_bytes(b"imported second")
+    engine.sonarr = TwoEpisodes(api.library, videos)
+    del event["episodeFile"]
+    event["episodeFiles"] = [
+        {"id": 20, "sourcePath": str(source)},
+        {"id": 21, "sourcePath": str(second)},
+    ]
+    return engine, event, videos
+
+
+def test_missing_video_does_not_stop_series_rename(tmp_path):
+    engine, event, videos = two_episodes(tmp_path)
+    engine.process(event)
+    videos[0].unlink()
+    videos[1] = videos[1].rename(videos[1].with_name("New.mkv"))
+    report = engine.process({"eventType": "Rename", "series": {"id": 1}})
+    assert (videos[1].parent / "New.ru.ass").read_bytes() == b"second"
+    assert any("Video file is missing" in n for n in report["notices"])
+
+
+def test_missing_source_does_not_stop_other_episodes(tmp_path):
+    engine, event, videos = two_episodes(tmp_path)
+    Path(event["episodeFiles"][0]["sourcePath"]).unlink()
+    with pytest.raises(FileNotFoundError):
+        engine.process(event)
+    assert (videos[1].parent / "E02.ru.ass").read_bytes() == b"second"
+
+
+def test_shifted_names_settle_on_retry(tmp_path):
+    """E02 becomes E03 and E01 becomes E02: the freed name is taken on the next attempt."""
+    engine, event, videos = two_episodes(tmp_path)
+    engine.process(event)
+    folder = videos[0].parent
+    videos[1] = videos[1].rename(folder / "E03.mkv")
+    videos[0] = videos[0].rename(folder / "E02.mkv")
+    rename = {"eventType": "Rename", "series": {"id": 1}}
+    with pytest.raises(FileExistsError):
+        engine.process(rename)
+    engine.process(rename)
+    assert (folder / "E03.ru.ass").read_bytes() == b"second"
+    assert (folder / "E02.ru.ass").read_bytes() != b"second"
+    assert not (folder / "E01.ru.ass").exists()
