@@ -220,3 +220,9 @@ def test_disc_and_numeric_folders(tmp_path, files, expected):
     engine, api, release, video = setup(tmp_path, "Akira", files)
     engine.process(event(release / files[0]))
     assert sidecars(video) == expected
+
+
+def test_m2ts_video(tmp_path):
+    engine, api, release, video = setup(tmp_path, "Akira", ["Akira.m2ts", "rus.ac3"])
+    engine.process(event(release / "Akira.m2ts"))
+    assert sidecars(video) == {".ru.ac3"}

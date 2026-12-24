@@ -8,7 +8,7 @@ import re
 AUDIO = {".mka", ".aac", ".ac3", ".eac3", ".flac", ".opus", ".ogg", ".mp3", ".m4a", ".dts", ".wav"}
 SUBS = {".ass", ".ssa", ".srt", ".sub", ".idx", ".vtt", ".sup", ".smi"}
 FONTS = {".ttf", ".otf", ".ttc", ".otc"}
-VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".ts"}
+VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts"}
 
 # Output codes are ISO 639-1; both 639-1 and 639-2 spellings are recognized.
 LANGUAGES = {
