@@ -50,6 +50,8 @@ EXTRA_WORDS = {
     "cms", "preview", "previews", "бонус", "бонусы", "доп", "допы", "спешл", "спешлы", "сканы",
     "меню", "sample", "samples",
 }  # fmt: skip
+# A folder named only by the disc type holds the release itself unless other videos do.
+DISC_WORDS = {"bd", "dvd"}
 WORD = re.compile(r"[^\W_]+")
 NUMERIC = re.compile(r"\d+(?:ch)?")
 
@@ -58,9 +60,10 @@ def slug(value: str) -> str:
     return re.sub(r"[^\w-]+", "-", value, flags=re.UNICODE).strip("-_")[:70] or "unknown"
 
 
-def is_extra_dir(name: str) -> bool:
-    words = [w.casefold() for w in WORD.findall(name)]
-    return bool(words) and all(w in EXTRA_WORDS or w.isdigit() for w in words)
+def is_extra_dir(name: str, discs: bool = True) -> bool:
+    """Bonus folders: "SP 2", "BD menu"; not "2". `discs`: whether a bare "BD" is one too."""
+    words = {w.casefold() for w in WORD.findall(name) if not w.isdigit()}
+    return bool(words) and words <= EXTRA_WORDS and (discs or not words <= DISC_WORDS)
 
 
 def is_sample(path: Path) -> bool:
@@ -69,12 +72,12 @@ def is_sample(path: Path) -> bool:
     return bool(words) and "sample" in (words[0], words[-1])
 
 
-def extra_root(release: Path, path: Path) -> Path | None:
+def extra_root(release: Path, path: Path, discs: bool = True) -> Path | None:
     """The outermost bonus folder containing path, or None for regular content."""
     current = release
     for part in path.relative_to(release).parts[:-1]:
         current = current / part
-        if is_extra_dir(part):
+        if is_extra_dir(part, discs):
             return current
     return None
 

@@ -91,9 +91,14 @@ class Release:
     sidecars: list[Path]
     fonts: list[Path]
     assignments: dict = field(default_factory=dict)
+    discs: bool = field(init=False)
+
+    def __post_init__(self):
+        # "BD/Movie.mkv" is the release when nothing outside such folders is a video.
+        self.discs = any(extra_root(self.root, v) is None for v in self.videos)
 
     def zone(self, path: Path) -> Path | None:
-        return extra_root(self.root, path)
+        return extra_root(self.root, path, self.discs)
 
 
 @dataclass
@@ -217,18 +222,18 @@ class Engine:
                 files.append(path)
                 if len(files) > self.config.max_files:
                     raise ValueError("Release exceeds max_files")
-        release = Release(root, [], [], [])
+        videos, sidecars, fonts = [], [], []
         for path in files:
             ext = path.suffix.lower()
             if ext in VIDEO:
-                release.videos.append(path)
+                videos.append(path)
             elif ext in AUDIO | SUBS:
-                release.sidecars.append(confined(path, [root], exists=True))
+                sidecars.append(confined(path, [root], exists=True))
             elif ext in FONTS:
-                release.fonts.append(confined(path, [root], exists=True))
+                fonts.append(confined(path, [root], exists=True))
         # A title may contain the word itself, so a lone video is never a sample.
-        release.videos = [v for v in release.videos if not is_sample(v)] or release.videos
-        return release
+        videos = [v for v in videos if not is_sample(v)] or videos
+        return Release(root, videos, sidecars, fonts)
 
     def _assignments(self, release: Release, zone: Path | None) -> dict:
         """Map every sidecar of a zone to its video by stem or by sibling numbering."""

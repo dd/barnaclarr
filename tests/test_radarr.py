@@ -205,3 +205,18 @@ def test_sample_is_not_a_second_movie(tmp_path, sample):
     engine, api, release, video = setup(tmp_path, "Akira", ["Akira.mkv", sample, "rus.ac3"])
     engine.process(event(release / "Akira.mkv"))
     assert sidecars(video) == {".ru.ac3"}
+
+
+@pytest.mark.parametrize(
+    "files,expected",
+    [
+        (["BD/Akira.mkv", "Sound/rus.ac3"], {".ru.ac3"}),
+        (["Akira.mkv", "Subs/2/rus.srt"], {".ru.srt"}),
+        # A disc folder next to the movie is still bonus material.
+        (["Akira.mkv", "DVD/Interview.mkv", "DVD/eng.srt", "rus.ac3"], {".ru.ac3"}),
+    ],
+)
+def test_disc_and_numeric_folders(tmp_path, files, expected):
+    engine, api, release, video = setup(tmp_path, "Akira", files)
+    engine.process(event(release / files[0]))
+    assert sidecars(video) == expected
