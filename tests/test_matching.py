@@ -140,3 +140,14 @@ def test_group_names_keep_their_spelling(relative, suffix):
 def test_title_uses_one_group_name(relative, extra, title):
     """The file's own label wins, otherwise the deepest folder; names are never merged."""
     assert describe(relative, extra, [], "und").title == title
+
+
+def test_recap_number_is_not_its_neighbour():
+    """12.5 belongs to no regular episode; dots before other digits change nothing."""
+    episodes = [dict(id=12, seasonNumber=1, episodeNumber=12, absoluteEpisodeNumber=12)]
+    assert episode_ids("Show - 12.5.ass", episodes) == set()
+    assert episode_ids("Show - 12.5.rus.ass", episodes) == set()
+    assert episode_ids("Show - 12.1080p.ass", episodes) == {12}
+    assert episode_ids("Show - 12.rus.ass", episodes) == {12}
+    assert sequence_numbers(["Show 12", "Show 12.5", "Show 13"]) == {"Show 12": 12, "Show 13": 13}
+    assert sequence_numbers(["Show 12.5", "Show 13.5"]) == {}

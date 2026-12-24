@@ -53,6 +53,8 @@ EXTRA_WORDS = {
 # A folder named only by the disc type holds the release itself unless other videos do.
 DISC_WORDS = {"bd", "dvd"}
 WORD = re.compile(r"[^\W_]+")
+# The rest of a recap number, "12.5"; not "01.1080p" or "01.5.1".
+FRACTION = r"\.\d(?!\d|\.\d)"
 NUMERIC = re.compile(r"\d+(?:ch)?")
 
 
@@ -102,7 +104,8 @@ def episode_ids(name: str, episodes: list[dict]) -> set[int]:
         return set()
     clean = re.sub(r"\[[^]]*\]|\([^)]*\)", " ", text)
     matches = re.findall(
-        r"(?:^|\s-\s|\b[Ee][Pp](?:isode)?[. ]*)(\d{1,4})(?:v\d+)?(?=$|[ ._])", clean
+        r"(?:^|\s-\s|\b[Ee][Pp](?:isode)?[. ]*)(\d{1,4})(?:v\d+)?(?=$|[ ._])(?!" + FRACTION + ")",
+        clean,
     )
     if len(matches) != 1:
         return set()
@@ -119,7 +122,7 @@ def sequence_numbers(stems: list[str]) -> dict[str, int]:
 
     "[Group] ReLIFE 01 [BD]" and "[Group] ReLIFE 02 [BD]" vary only in "01"/"02",
     whatever the naming scheme. Names without a leading number in the varying part,
-    and numbers occurring twice, are left out.
+    numbers occurring twice and recaps such as "12.5" are left out.
     """
     if len(stems) < 2:
         return {}
@@ -130,7 +133,7 @@ def sequence_numbers(stems: list[str]) -> dict[str, int]:
     numbers = {}
     for stem in stems:
         found = re.match(r"\s*(\d{1,4})(?!\d)", stem[len(prefix) : len(stem) - len(suffix)])
-        if found:
+        if found and not re.match(FRACTION, stem[len(prefix) + found.end() :]):
             numbers[stem] = int(found[1])
     counts = {}
     for number in numbers.values():
