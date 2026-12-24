@@ -1,11 +1,12 @@
 from io import BytesIO
 import json
+import sqlite3
 
 import pytest
 
 from sidecar.config import Config
 from sidecar.server import describe_error, handler_class
-from sidecar.state import State
+from sidecar.state import MAX_ATTEMPTS, State
 
 
 class FakeSocket:
@@ -89,7 +90,7 @@ def test_failed_job_retry_and_recovery(tmp_path):
     job = state.next_job()
     state.recover()
     assert state.next_job()["id"] == job["id"]
-    job["attempts"] = 5
+    job["attempts"] = MAX_ATTEMPTS - 1
     state.finish(job, "PermissionError")
     assert state.next_job() is None
     row = state.db.execute("SELECT status,error FROM jobs").fetchone()
@@ -105,7 +106,7 @@ def test_requeue_by_id_failed_and_dry_run(tmp_path):
     outcomes = [("failed", False), ("done", True), ("done", False), ("done", True)]
     for error, dry_run in outcomes:
         job = state.next_job()
-        job["attempts"] = 5
+        job["attempts"] = MAX_ATTEMPTS - 1
         state.finish(job, "OSError" if error == "failed" else None, dry_run=dry_run)
     assert state.requeue(failed=True) == [1]
     assert state.requeue(dry_run=True) == [2, 4]
@@ -147,7 +148,7 @@ def test_jobs_list_names_app_and_event(tmp_path):
         },
     ]
     job = state.next_job()
-    job["attempts"] = 5
+    job["attempts"] = MAX_ATTEMPTS - 1
     state.finish(job, "OSError")
     assert [j["id"] for j in list_jobs(state, statuses=["queued"])] == [2]
     assert [j["id"] for j in list_jobs(state, statuses=["queued", "failed"])] == [2, 1]
@@ -229,3 +230,151 @@ def test_worker_failure_is_tagged_with_app(tmp_path, caplog):
         .getMessage()
         .startswith("[radarr] job=1 attempt=1 failed: ValueError: Radarr event received")
     )
+
+
+def get_health(config, health):
+    sock = FakeSocket(b"GET /health HTTP/1.0\r\n\r\n")
+    handler_class(config, health)(sock, ("127.0.0.1", 0), None)
+    return sock.output
+
+
+def test_worker_survives_database_error_and_health_reports_it(tmp_path, monkeypatch):
+    """A failing database turns /health 503; the worker recovers and runs the queue."""
+    import threading
+
+    from sidecar.server import Health, worker
+
+    config, _ = request(tmp_path, {"eventType": "Rename", "series": {"id": 1}})
+    stop, health, during = threading.Event(), Health(), []
+    original, wait = State.next_job, stop.wait
+    calls = []
+
+    def next_job(self):
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("disk I/O error")
+        if len(calls) == 3:
+            stop.set()
+        return original(self)
+
+    def record(timeout):
+        during.append(get_health(config, health))
+        return wait(0)
+
+    monkeypatch.setattr(State, "next_job", next_job)
+    monkeypatch.setattr(stop, "wait", record)
+    worker(config, stop, health)
+    assert b"503" in during[0]
+    assert b"200" in get_health(config, health)
+    state = State(config.database)
+    assert state.db.execute("SELECT attempts FROM jobs").fetchone()[0] == 1
+    state.close()
+
+
+def test_corrupt_queued_payload_fails_only_its_job(tmp_path):
+    """An unreadable payload is a failed attempt, not a crash of the worker."""
+    import threading
+
+    from sidecar.server import Health, _work
+
+    config, _ = request(tmp_path, {"eventType": "Rename", "series": {"id": 1}})
+    state = State(config.database)
+    state.db.execute("UPDATE jobs SET payload='{'")
+    state.db.commit()
+    stop = threading.Event()
+    stop.wait = lambda timeout: stop.set()
+    _work(config, stop, Health())
+    assert "JSONDecodeError" in state.db.execute("SELECT error FROM jobs").fetchone()[0]
+    state.close()
+
+
+def test_health_command_uses_configured_port(tmp_path, monkeypatch, capsys):
+    """`barnaclarr health` asks the port the server listens on and fails on 503."""
+    from http.server import HTTPServer
+    import sys
+    import threading
+
+    from sidecar.__main__ import main
+    from sidecar.server import Health
+
+    config, _ = request(tmp_path, {"eventType": "Test"})
+    health = Health()
+    server = HTTPServer(("127.0.0.1", 0), handler_class(config, health))
+    threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+    for name, value in {
+        "DOWNLOAD_ROOTS": tmp_path / "downloads",
+        "LIBRARY_ROOTS": tmp_path / "library",
+        "FONT_ROOT": tmp_path / "fonts",
+        "SONARR_URL": "http://sonarr:8989",
+        "PORT": server.server_port,
+        "LOG_LEVEL": "",  # Compose passes unset variables as empty.
+    }.items():
+        monkeypatch.setenv("BARNACLARR_" + name, str(value))
+    monkeypatch.setattr(sys, "argv", ["barnaclarr", "health"])
+    try:
+        with pytest.raises(SystemExit) as healthy:
+            main()
+        health.ok = False
+        with pytest.raises(SystemExit) as failing:
+            main()
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert (healthy.value.code, failing.value.code) == (0, 1)
+    assert "503" in capsys.readouterr().out
+
+
+def test_sigterm_stops_the_server_cleanly(tmp_path):
+    """`docker stop` ends the server with code 0 instead of a kill after the timeout."""
+    import os
+    from pathlib import Path
+    import socket
+    import subprocess
+    import sys
+    import time
+    from urllib.request import urlopen
+
+    root = tmp_path.resolve()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = {
+        **os.environ,
+        "BARNACLARR_DOWNLOAD_ROOTS": str(root / "downloads"),
+        "BARNACLARR_LIBRARY_ROOTS": str(root / "library"),
+        "BARNACLARR_FONT_ROOT": str(root / "fonts"),
+        "BARNACLARR_DATABASE": str(root / "state.db"),
+        "BARNACLARR_SONARR_URL": "http://127.0.0.1:1",
+        "BARNACLARR_WEBHOOK_TOKEN": "x" * 32,
+        "BARNACLARR_PORT": str(port),
+    }
+    process = subprocess.Popen(
+        [sys.executable, "-m", "sidecar", "serve"], env=env, cwd=Path(__file__).parent.parent
+    )
+    try:
+        for _ in range(100):
+            try:
+                urlopen(f"http://127.0.0.1:{port}/health", timeout=1).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+        process.terminate()
+        assert process.wait(timeout=10) == 0
+    finally:
+        process.kill()
+
+
+def test_retries_outlast_a_long_restart(tmp_path, monkeypatch):
+    """Attempts are spread over about four hours before the job is given up."""
+    clock = [1000.0]
+    monkeypatch.setattr("sidecar.state.time.time", lambda: clock[0])
+    state = State(tmp_path / "db")
+    state.enqueue({"eventType": "Rename"})
+    attempts = 0
+    while job := state.next_job():
+        attempts += 1
+        state.finish(job, "URLError")
+        clock[0] = state.db.execute("SELECT next_attempt FROM jobs").fetchone()[0]
+    assert attempts == MAX_ATTEMPTS
+    assert 4 * 3600 < clock[0] - 1000 < 6 * 3600
+    state.close()

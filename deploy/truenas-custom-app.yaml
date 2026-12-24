@@ -8,9 +8,11 @@
 #   .../config         optional: config.toml with rules and mappings only
 services:
   barnaclarr:
-    image: ghcr.io/dd/barnaclarr:0.1.0
+    image: ghcr.io/dd/barnaclarr:0.2.0
     user: "568:568"
     restart: unless-stopped
+    # Lets the current job finish when the container stops.
+    stop_grace_period: 40s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -29,6 +31,11 @@ services:
       # Optional: movies from Radarr too (webhook /webhook/radarr). Remove if unused.
       BARNACLARR_RADARR_URL: http://host.docker.internal:7878
       BARNACLARR_RADARR_API_KEY: <Radarr Settings > General > API Key>
+      # Optional: refresh a video in Jellyfin as soon as its tracks change.
+      # BARNACLARR_JELLYFIN_URL: http://host.docker.internal:8096
+      # BARNACLARR_JELLYFIN_API_KEY: <Jellyfin Dashboard > API Keys>
+      # Only if Jellyfin mounts the media elsewhere: <path here>=<path in Jellyfin>.
+      # BARNACLARR_JELLYFIN_PATHS: /mnt/media=/media
       # Random string of 32+ characters, e.g. `openssl rand -hex 32`.
       BARNACLARR_WEBHOOK_TOKEN: <webhook token>
       BARNACLARR_DEFAULT_LANGUAGE: und

@@ -6,6 +6,12 @@ from pathlib import Path
 import time
 
 
+# Pauses of 20 s, 40 s, 80 s... up to an hour: about four hours until a job is failed,
+# enough for an update or restart of Sonarr, Radarr or the NAS.
+MAX_ATTEMPTS = 12
+MAX_PAUSE = 3600
+
+
 class State:
     def __init__(self, path: Path):
         self.db = sqlite3.connect(path, timeout=30)
@@ -31,13 +37,29 @@ class State:
         if "dry_run" not in columns:
             # Marks jobs that only planned, so they can be replayed once writes are on.
             self.db.execute("ALTER TABLE jobs ADD COLUMN dry_run INTEGER NOT NULL DEFAULT 0")
+        if self.db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            self._drop_device_numbers()
+            self.db.execute("PRAGMA user_version=1")
         self.db.commit()
+
+    def _drop_device_numbers(self):
+        """Signatures were [device, inode, size, mtime]; the device is not stable on ZFS."""
+        for row in self.db.execute("SELECT destination,signature FROM links").fetchall():
+            parts = json.loads(row["signature"])
+            if len(parts) == 4:
+                self.db.execute(
+                    "UPDATE links SET signature=? WHERE destination=? AND signature=?",
+                    (json.dumps(parts[1:]), row["destination"], row["signature"]),
+                )
+        self.db.execute("DELETE FROM font_cache")  # Rebuilt on the next import.
 
     def close(self):
         self.db.close()
 
     def links(self, owner: str) -> list[dict]:
-        return [dict(row) for row in self.db.execute("SELECT * FROM links WHERE owner=?", (owner,))]
+        """Journal rows of an owner, oldest first."""
+        rows = self.db.execute("SELECT * FROM links WHERE owner=? ORDER BY rowid", (owner,))
+        return [dict(row) for row in rows]
 
     def font(self, signature: str) -> dict | None:
         row = self.db.execute("SELECT * FROM font_cache WHERE signature=?", (signature,)).fetchone()
@@ -75,13 +97,13 @@ class State:
 
     def finish(self, job: dict, error: str | None = None, dry_run: bool = False):
         attempts = job["attempts"] + 1
-        status = "done" if error is None else ("failed" if attempts >= 6 else "queued")
+        status = "done" if error is None else ("failed" if attempts >= MAX_ATTEMPTS else "queued")
         self.db.execute(
             "UPDATE jobs SET status=?,error=?,next_attempt=?,dry_run=? WHERE id=?",
             (
                 status,
                 error,
-                time.time() + min(900, 10 * 2**attempts),
+                time.time() + min(MAX_PAUSE, 10 * 2**attempts),
                 int(dry_run and error is None),
                 job["id"],
             ),

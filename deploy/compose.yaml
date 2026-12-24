@@ -7,6 +7,8 @@ services:
       context: ..
     user: "${PUID:-568}:${PGID:-568}"
     restart: unless-stopped
+    # Lets the current job finish when the container stops.
+    stop_grace_period: 40s
     read_only: true
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
@@ -23,11 +25,18 @@ services:
       BARNACLARR_SONARR_API_KEY: ${BARNACLARR_SONARR_API_KEY:-}
       BARNACLARR_RADARR_URL: ${BARNACLARR_RADARR_URL:-}
       BARNACLARR_RADARR_API_KEY: ${BARNACLARR_RADARR_API_KEY:-}
+      BARNACLARR_JELLYFIN_URL: ${BARNACLARR_JELLYFIN_URL:-}
+      BARNACLARR_JELLYFIN_API_KEY: ${BARNACLARR_JELLYFIN_API_KEY:-}
+      BARNACLARR_JELLYFIN_PATHS: ${BARNACLARR_JELLYFIN_PATHS:-}
       BARNACLARR_WEBHOOK_TOKEN: ${BARNACLARR_WEBHOOK_TOKEN:-}
       BARNACLARR_DEFAULT_LANGUAGE: ${BARNACLARR_DEFAULT_LANGUAGE:-}
       BARNACLARR_DRY_RUN: ${BARNACLARR_DRY_RUN:-}
+      BARNACLARR_LOG_LEVEL: ${BARNACLARR_LOG_LEVEL:-}
+      BARNACLARR_PORT: ${BARNACLARR_PORT:-}
+      BARNACLARR_API_VERSION: ${BARNACLARR_API_VERSION:-}
+      BARNACLARR_MAX_FILES: ${BARNACLARR_MAX_FILES:-}
     ports:
-      - "${WEBHOOK_PORT:-8787}:8787"
+      - "${WEBHOOK_PORT:-8787}:${BARNACLARR_PORT:-8787}"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

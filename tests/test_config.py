@@ -126,3 +126,12 @@ def test_explicit_missing_file_is_an_error(tmp_path):
 def test_unknown_key_rejected(tmp_path):
     with pytest.raises(ValueError, match="Unknown configuration keys: sonar_url"):
         load(tmp_path, BASE, toml='sonar_url = "http://typo"\n')
+
+
+def test_jellyfin_paths_from_environment():
+    from sidecar.config import _parse
+
+    value = "/mnt/media=/media, /mnt/tv=/tv"
+    assert _parse("JELLYFIN_PATHS", value, "map") == {"/mnt/media": "/media", "/mnt/tv": "/tv"}
+    with pytest.raises(ValueError, match="JELLYFIN_PATHS"):
+        _parse("JELLYFIN_PATHS", "/mnt/media", "map")

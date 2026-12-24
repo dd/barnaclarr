@@ -8,10 +8,14 @@ import json
 import logging
 import os
 from pathlib import Path
+import signal
+import sys
+from urllib.request import urlopen
 
 from .config import Config
 from .engine import Engine, event_app, event_subject
 from .server import serve
+from .jellyfin import Jellyfin
 from .sonarr import Radarr, Sonarr
 from .state import State
 
@@ -46,6 +50,15 @@ def list_jobs(state: State, limit: int = 100, statuses=(), app: str | None = Non
     return jobs
 
 
+def check_health(port: int) -> int:
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/health", timeout=3):
+            return 0
+    except OSError as exc:
+        print(f"unhealthy: {exc}")
+        return 1
+
+
 def main():
     parser = argparse.ArgumentParser(description="Barnaclarr")
     parser.add_argument(
@@ -56,6 +69,7 @@ def main():
     parser.add_argument("--version", action="version", version=installed_version())
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("serve")
+    sub.add_parser("health", help="Exit 0 if the running server is healthy (Docker healthcheck)")
     event = sub.add_parser("event")
     event.add_argument("payload", type=Path)
     event.add_argument(
@@ -80,11 +94,13 @@ def main():
     if args.command == "retry" and not (args.ids or args.failed or args.dry_run):
         parser.error("retry needs job ids, --failed or --dry-run")
     # DEBUG adds the full JSON report of every job after its summary.
-    level = os.environ.get("BARNACLARR_LOG_LEVEL", "INFO").upper()
+    level = (os.environ.get("BARNACLARR_LOG_LEVEL") or "INFO").upper()
     if level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
         parser.error("BARNACLARR_LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(message)s")
     config = Config.load(args.config)
+    if args.command == "health":
+        sys.exit(check_health(config.port))
     if args.command == "event" and not args.apply:
         config.dry_run = True
     config.database.parent.mkdir(parents=True, exist_ok=True)
@@ -94,6 +110,9 @@ def main():
             lock = stack.enter_context(config.database.with_suffix(".lock").open("a"))
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if args.command == "serve":
+            # As PID 1 in a container the default action is ignored: Docker would wait
+            # and kill the process. Exiting lets the worker finish its current job.
+            signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
             serve(config)
             return
         state = State(config.database)
@@ -104,6 +123,7 @@ def main():
                     Sonarr(config) if config.sonarr_url else None,
                     state,
                     Radarr(config) if config.radarr_url else None,
+                    Jellyfin(config) if config.jellyfin_url else None,
                 )
                 payload = json.loads(args.payload.read_text())
                 report = engine.process(payload, f"[{event_app(payload)}] event")

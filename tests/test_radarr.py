@@ -198,3 +198,31 @@ def test_radarr_only_configuration(tmp_path, monkeypatch):
     assert (config.sonarr_url, config.radarr_key()) == ("", "r4darr-key")
     with pytest.raises(ValueError, match="BARNACLARR_SONARR_URL and/or BARNACLARR_RADARR_URL"):
         Config.load(environ={**env, "BARNACLARR_RADARR_URL": ""})
+
+
+@pytest.mark.parametrize("sample", ["Sample/akira-sample.mkv", "Sample/clip.mkv", "sample.mkv"])
+def test_sample_is_not_a_second_movie(tmp_path, sample):
+    engine, api, release, video = setup(tmp_path, "Akira", ["Akira.mkv", sample, "rus.ac3"])
+    engine.process(event(release / "Akira.mkv"))
+    assert sidecars(video) == {".ru.ac3"}
+
+
+@pytest.mark.parametrize(
+    "files,expected",
+    [
+        (["BD/Akira.mkv", "Sound/rus.ac3"], {".ru.ac3"}),
+        (["Akira.mkv", "Subs/2/rus.srt"], {".ru.srt"}),
+        # A disc folder next to the movie is still bonus material.
+        (["Akira.mkv", "DVD/Interview.mkv", "DVD/eng.srt", "rus.ac3"], {".ru.ac3"}),
+    ],
+)
+def test_disc_and_numeric_folders(tmp_path, files, expected):
+    engine, api, release, video = setup(tmp_path, "Akira", files)
+    engine.process(event(release / files[0]))
+    assert sidecars(video) == expected
+
+
+def test_m2ts_video(tmp_path):
+    engine, api, release, video = setup(tmp_path, "Akira", ["Akira.m2ts", "rus.ac3"])
+    engine.process(event(release / "Akira.m2ts"))
+    assert sidecars(video) == {".ru.ac3"}

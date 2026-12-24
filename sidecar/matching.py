@@ -8,7 +8,7 @@ import re
 AUDIO = {".mka", ".aac", ".ac3", ".eac3", ".flac", ".opus", ".ogg", ".mp3", ".m4a", ".dts", ".wav"}
 SUBS = {".ass", ".ssa", ".srt", ".sub", ".idx", ".vtt", ".sup", ".smi"}
 FONTS = {".ttf", ".otf", ".ttc", ".otc"}
-VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".ts"}
+VIDEO = {".mkv", ".mp4", ".avi", ".m4v", ".ts", ".m2ts"}
 
 # Output codes are ISO 639-1; both 639-1 and 639-2 spellings are recognized.
 LANGUAGES = {
@@ -41,6 +41,11 @@ NOISE_WORDS = {
     "flac", "aac", "opus", "truehd", "atmos", "dd", "ddp", "mp3", "pcm", "lpcm", "stereo",
     "surround", "mono", "external", "ext", "track", "tracks",
 }  # fmt: skip
+# Release details in a filename say nothing about its track: "Movie.1080p.BluRay.rus.srt".
+RELEASE_WORD = re.compile(
+    r"\d{3,4}[pi]|[xh]26[45]|hevc|avc|av1|bluray|bdrip|bdremux|remux|brrip|web|webrip|webdl|dl"
+    r"|dvdrip|dvd|bd|hdtv|uhd|4k|hdr|hdr10|\d+bit|repack|proper"
+)
 # Folders whose content belongs to bonus material, never to regular episodes.
 EXTRA_WORDS = {
     "extra", "extras", "bonus", "bonuses", "special", "specials", "sp", "sps", "omake", "omakes",
@@ -48,9 +53,13 @@ EXTRA_WORDS = {
     "dvd", "scan", "scans", "bdcg", "cg", "booklet", "cd", "cds", "ost", "music", "nc",
     "ncop", "nced", "op", "ed", "opening", "ending", "trailer", "trailers", "pv", "pvs", "cm",
     "cms", "preview", "previews", "бонус", "бонусы", "доп", "допы", "спешл", "спешлы", "сканы",
-    "меню",
+    "меню", "sample", "samples",
 }  # fmt: skip
+# A folder named only by the disc type holds the release itself unless other videos do.
+DISC_WORDS = {"bd", "dvd"}
 WORD = re.compile(r"[^\W_]+")
+# The rest of a recap number, "12.5"; not "01.1080p" or "01.5.1".
+FRACTION = r"\.\d(?!\d|\.\d)"
 NUMERIC = re.compile(r"\d+(?:ch)?")
 
 
@@ -58,17 +67,24 @@ def slug(value: str) -> str:
     return re.sub(r"[^\w-]+", "-", value, flags=re.UNICODE).strip("-_")[:70] or "unknown"
 
 
-def is_extra_dir(name: str) -> bool:
-    words = [w.casefold() for w in WORD.findall(name)]
-    return bool(words) and all(w in EXTRA_WORDS or w.isdigit() for w in words)
+def is_extra_dir(name: str, discs: bool = True) -> bool:
+    """Bonus folders: "SP 2", "BD menu"; not "2". `discs`: whether a bare "BD" is one too."""
+    words = {w.casefold() for w in WORD.findall(name) if not w.isdigit()}
+    return bool(words) and words <= EXTRA_WORDS and (discs or not words <= DISC_WORDS)
 
 
-def extra_root(release: Path, path: Path) -> Path | None:
+def is_sample(path: Path) -> bool:
+    """A short preview next to the movie: "sample.mkv", "akira-sample.mkv"."""
+    words = [w.casefold() for w in WORD.findall(path.stem)]
+    return bool(words) and "sample" in (words[0], words[-1])
+
+
+def extra_root(release: Path, path: Path, discs: bool = True) -> Path | None:
     """The outermost bonus folder containing path, or None for regular content."""
     current = release
     for part in path.relative_to(release).parts[:-1]:
         current = current / part
-        if is_extra_dir(part):
+        if is_extra_dir(part, discs):
             return current
     return None
 
@@ -93,7 +109,8 @@ def episode_ids(name: str, episodes: list[dict]) -> set[int]:
         return set()
     clean = re.sub(r"\[[^]]*\]|\([^)]*\)", " ", text)
     matches = re.findall(
-        r"(?:^|\s-\s|\b[Ee][Pp](?:isode)?[. ]*)(\d{1,4})(?:v\d+)?(?=$|[ ._])", clean
+        r"(?:^|\s-\s|\b[Ee][Pp](?:isode)?[. ]*)(\d{1,4})(?:v\d+)?(?=$|[ ._])(?!" + FRACTION + ")",
+        clean,
     )
     if len(matches) != 1:
         return set()
@@ -110,7 +127,7 @@ def sequence_numbers(stems: list[str]) -> dict[str, int]:
 
     "[Group] ReLIFE 01 [BD]" and "[Group] ReLIFE 02 [BD]" vary only in "01"/"02",
     whatever the naming scheme. Names without a leading number in the varying part,
-    and numbers occurring twice, are left out.
+    numbers occurring twice and recaps such as "12.5" are left out.
     """
     if len(stems) < 2:
         return {}
@@ -121,7 +138,7 @@ def sequence_numbers(stems: list[str]) -> dict[str, int]:
     numbers = {}
     for stem in stems:
         found = re.match(r"\s*(\d{1,4})(?!\d)", stem[len(prefix) : len(stem) - len(suffix)])
-        if found:
+        if found and not re.match(FRACTION, stem[len(prefix) + found.end() :]):
             numbers[stem] = int(found[1])
     counts = {}
     for number in numbers.values():
@@ -226,11 +243,30 @@ def _describe(text: str, info: dict) -> list[str]:
     return [group] if WORD.search(group) else []
 
 
+def _own_words(stem: str, movie: str) -> str:
+    """The part of a track name that is not the movie's title or release details."""
+    title = [w.casefold() for w in WORD.findall(movie)]
+    words = list(WORD.finditer(stem))
+    start = 0
+    while start < min(len(words), len(title)) and words[start][0].casefold() == title[start]:
+        start += 1
+    text = stem[words[start].start() :] if start < len(words) else ""
+
+    def keep(match):
+        folded = match[0].casefold()
+        known = folded in title or RELEASE_WORD.fullmatch(folded)
+        # A format word is dropped by _describe together with its separators.
+        return "track" if known and not _roles(folded) else match[0]
+
+    return WORD.sub(keep, text)
+
+
 def describe(
     relative: str,
     extra: str | None,
     rules: list[dict],
     default_language: str = "und",
+    movie: str | None = None,
 ) -> Track:
     """Derive language, Jellyfin title and flags from the folders around a sidecar.
 
@@ -238,7 +274,9 @@ def describe(
     folders win the language. `extra` is the filename part after the source video
     stem ("AniStar", "Reanimedia_full"); without an exact stem match only bracketed
     or trailing dotted language/flag tags of the filename are trusted, unless the
-    whole name is one word ("english.dts" -> en, "nemahov.dts" -> nemahov).
+    whole name is one word ("english.dts" -> en, "nemahov.dts" -> nemahov). `movie`
+    is the video stem of a movie release: there a longer name labels the track too,
+    apart from the movie's own title ("rus_dub.ac3" -> ru, "Akira Nemahov.ac3").
 
     The title uses one group name, never a merge of several: the filename part
     labels this very file ("…RikuSempai.rus.ass" in folder "RS"), otherwise the
@@ -252,16 +290,17 @@ def describe(
     file_groups: list[str] = []
     if extra is not None:
         file_groups = _describe(extra, info)
-    elif re.fullmatch(r"[^\W\d_]+", path.stem):
+    one_word = re.fullmatch(r"[^\W\d_]+", path.stem)
+    if extra is None and (one_word or movie is not None):
         # A one-word name labels the track when folders say nothing: "english.dts",
         # "nemahov.dts" next to the movie. "AniDub/Akira.mka" keeps the folder name.
         named: dict = {}
-        word = _describe(path.stem, named)
+        word = _describe(path.stem if one_word else _own_words(path.stem, movie), named)
         for key, value in named.items():
             info.setdefault(key, value)
         if not folder_groups:
             file_groups = word
-    else:
+    if extra is None and not one_word:
         tags = re.findall(r"\[([^]]*)\]|\(([^)]*)\)", path.stem)
         tags = [a or b for a, b in tags]
         tags += reversed(list(_trailing_tags(path.stem)))
