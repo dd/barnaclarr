@@ -5,10 +5,11 @@ from fontTools.ttLib import TTCollection, TTFont
 
 
 def identities(path: Path) -> list[tuple[str, str]]:
-    """Return all faces in a TTC; prefer typographic family and subfamily."""
-    container = (
-        TTCollection(path, lazy=True) if path.suffix.lower() == ".ttc" else TTFont(path, lazy=True)
-    )
+    """Return all faces of a collection; prefer typographic family and subfamily."""
+    # The signature decides, not the extension: .ttc, .otc and mislabelled files.
+    with path.open("rb") as stream:
+        collection = stream.read(4) == b"ttcf"
+    container = TTCollection(path, lazy=True) if collection else TTFont(path, lazy=True)
     try:
         fonts = container.fonts if isinstance(container, TTCollection) else [container]
         result = []

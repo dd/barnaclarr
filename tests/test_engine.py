@@ -324,7 +324,8 @@ def test_identical_fonts_deduplicated(tmp_path):
     assert len(list((api.library / "fonts").iterdir())) == 1
 
 
-def test_ttc_all_faces(tmp_path):
+@pytest.mark.parametrize("extension", ["ttc", "otc"])
+def test_ttc_all_faces(tmp_path, extension):
     """A TTC exposes every face while the collection remains a single hardlink."""
     from fontTools.ttLib import TTCollection, TTFont
     from sidecar.fonts import identities
@@ -335,12 +336,12 @@ def test_ttc_all_faces(tmp_path):
     make_font(second, family="Second")
     collection = TTCollection()
     collection.fonts = [TTFont(first), TTFont(second)]
-    target = subtitle.parent / "collection.ttc"
+    target = subtitle.parent / f"collection.{extension}"
     collection.save(target)
     collection.close()
     assert identities(target) == [("First", "Regular"), ("Second", "Regular")]
     engine.process(event)
-    assert signature(next(engine.config.font_root.glob("*.ttc"))) == signature(target)
+    assert signature(next(engine.config.font_root.glob(f"*.{extension}"))) == signature(target)
 
 
 def test_invalid_font_skipped(tmp_path):
