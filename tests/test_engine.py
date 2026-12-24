@@ -437,3 +437,21 @@ def test_journal_with_old_device_numbers_is_migrated(tmp_path):
     api.video = api.video.rename(api.library / "New Name.mkv")
     engine.process({"eventType": "Rename", "series": {"id": 1}})
     assert [p.name for p in api.library.glob("*.ass")] == ["New Name.ru.ass"]
+
+
+def test_rename_after_partly_matched_upgrade(tmp_path):
+    """Old and new versions of one track do not collide: the newer one is kept."""
+    engine, event, subtitle, api = setup(tmp_path)
+    engine.process(event)
+    api.video = api.video.rename(api.library / "S01E01 - Bluray.mkv")
+    subtitle.unlink()
+    subtitle.write_bytes(b"new release")
+    (subtitle.parent / "commentary.ass").write_bytes(b"unrecognized")
+    engine.process(event)
+    assert len(list(api.library.glob("*.ass"))) == 2
+    api.video = api.video.rename(api.library / "Final.mkv")
+    engine.process({"eventType": "Rename", "series": {"id": 1}})
+    output = list(api.library.glob("*.ass"))
+    assert [p.name for p in output] == ["Final.ru.ass"]
+    assert output[0].read_bytes() == b"new release"
+    assert len(engine.state.links("1:10")) == 1

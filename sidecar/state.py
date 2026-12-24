@@ -51,7 +51,9 @@ class State:
         self.db.close()
 
     def links(self, owner: str) -> list[dict]:
-        return [dict(row) for row in self.db.execute("SELECT * FROM links WHERE owner=?", (owner,))]
+        """Journal rows of an owner, oldest first."""
+        rows = self.db.execute("SELECT * FROM links WHERE owner=? ORDER BY rowid", (owner,))
+        return [dict(row) for row in rows]
 
     def font(self, signature: str) -> dict | None:
         row = self.db.execute("SELECT * FROM font_cache WHERE signature=?", (signature,)).fetchone()

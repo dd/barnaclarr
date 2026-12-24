@@ -522,7 +522,10 @@ class Engine:
     def _rename(self, plan: Plan, moves: list[tuple[str, Path]]):
         """Relink managed tracks of each owner next to its current video name."""
         for owner, target in moves:
-            for row in self.state.links(owner):
+            taken = set()
+            # Newest first: a partly matched upgrade keeps old tracks, and one with
+            # the same name is superseded by the new version (then retired as unwanted).
+            for row in reversed(self.state.links(owner)):
                 old = confined(Path(row["destination"]), self.config.library_roots)
                 if not old.exists() or signature(old) != row["signature"]:
                     plan.note(f"Managed file missing or changed: {old}")
@@ -534,6 +537,10 @@ class Engine:
                     continue
                 if target.name not in plan.videos:
                     plan.videos.append(target.name)
+                if row["suffix"] in taken:
+                    plan.note(f"Superseded by a newer track: {old.name}")
+                    continue
+                taken.add(row["suffix"])
                 plan.origins[str(target.with_name(target.stem + row["suffix"]))] = old.name
                 self._add(
                     plan,
