@@ -48,7 +48,7 @@ EXTRA_WORDS = {
     "dvd", "scan", "scans", "bdcg", "cg", "booklet", "cd", "cds", "ost", "music", "nc",
     "ncop", "nced", "op", "ed", "opening", "ending", "trailer", "trailers", "pv", "pvs", "cm",
     "cms", "preview", "previews", "бонус", "бонусы", "доп", "допы", "спешл", "спешлы", "сканы",
-    "меню",
+    "меню", "sample", "samples",
 }  # fmt: skip
 WORD = re.compile(r"[^\W_]+")
 NUMERIC = re.compile(r"\d+(?:ch)?")
@@ -61,6 +61,12 @@ def slug(value: str) -> str:
 def is_extra_dir(name: str) -> bool:
     words = [w.casefold() for w in WORD.findall(name)]
     return bool(words) and all(w in EXTRA_WORDS or w.isdigit() for w in words)
+
+
+def is_sample(path: Path) -> bool:
+    """A short preview next to the movie: "sample.mkv", "akira-sample.mkv"."""
+    words = [w.casefold() for w in WORD.findall(path.stem)]
+    return bool(words) and "sample" in (words[0], words[-1])
 
 
 def extra_root(release: Path, path: Path) -> Path | None:

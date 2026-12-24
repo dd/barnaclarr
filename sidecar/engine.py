@@ -19,6 +19,7 @@ from .matching import (
     describe,
     episode_ids,
     extra_root,
+    is_sample,
     sequence_numbers,
     slug,
     stem_owner,
@@ -225,6 +226,8 @@ class Engine:
                 release.sidecars.append(confined(path, [root], exists=True))
             elif ext in FONTS:
                 release.fonts.append(confined(path, [root], exists=True))
+        # A title may contain the word itself, so a lone video is never a sample.
+        release.videos = [v for v in release.videos if not is_sample(v)] or release.videos
         return release
 
     def _assignments(self, release: Release, zone: Path | None) -> dict:

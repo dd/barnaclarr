@@ -198,3 +198,10 @@ def test_radarr_only_configuration(tmp_path, monkeypatch):
     assert (config.sonarr_url, config.radarr_key()) == ("", "r4darr-key")
     with pytest.raises(ValueError, match="BARNACLARR_SONARR_URL and/or BARNACLARR_RADARR_URL"):
         Config.load(environ={**env, "BARNACLARR_RADARR_URL": ""})
+
+
+@pytest.mark.parametrize("sample", ["Sample/akira-sample.mkv", "Sample/clip.mkv", "sample.mkv"])
+def test_sample_is_not_a_second_movie(tmp_path, sample):
+    engine, api, release, video = setup(tmp_path, "Akira", ["Akira.mkv", sample, "rus.ac3"])
+    engine.process(event(release / "Akira.mkv"))
+    assert sidecars(video) == {".ru.ac3"}
